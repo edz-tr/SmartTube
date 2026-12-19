@@ -1,0 +1,213 @@
+name: Build Chat Replay APK 2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Add VOD chat replay
+        run: |
+          python3 - <<'PYEOF'
+          import os
+
+          ROOT = os.getcwd()
+          MSC = "MediaServiceCore/"
+
+          def edit(path, pairs):
+              full = os.path.join(ROOT, path)
+              raw = open(full, newline="").read()
+              nl = "\r\n" if "\r\n" in raw else "\n"
+              s = raw.replace("\r\n", "\n")
+              for old, new in pairs:
+                  assert old in s, "pattern not found in %s: %r" % (path, old[:60])
+                  s = s.replace(old, new, 1)
+              open(full, "w", newline="").write(s.replace("\n", nl))
+
+          def create(path, text):
+              full = os.path.join(ROOT, path)
+              open(full, "w", newline="").write(text)
+
+          # ---- MediaServiceCore: chat token (VOD replay) ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/next/v2/gen/WatchNextItems.kt", [(
+              "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
+              "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData? // chat replay\n")])
+
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/next/v2/gen/WatchNextHelper.kt", [(
+              "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
+              """internal fun WatchNextResult.getLiveChatToken() =
+              getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.firstNotNullOfOrNull {
+                  it?.reloadContinuationData?.continuation
+                      ?: it?.playerSeekContinuationData?.continuation
+                      ?: it?.timedContinuationData?.continuation
+                      ?: it?.invalidationContinuationData?.continuation
+              }
+          """)])
+
+          # ---- MediaServiceCore: interface ----
+          edit(MSC + "mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/LiveChatService.java", [(
+              "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n",
+              """    Observable<ChatItem> openLiveChatObserve(String chatKey);
+
+              Observable<ChatItem> openLiveChatReplayObserve(String chatKey, PositionProvider positionProvider);
+
+              interface PositionProvider {
+                  long getPositionMs();
+              }
+          """)])
+
+          # ---- MediaServiceCore: service ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeLiveChatService.java", [(
+              "            emitter.onComplete();\n        });\n    }\n",
+              """            emitter.onComplete();
+                  });
+              }
+
+              @Override
+              public Observable<ChatItem> openLiveChatReplayObserve(String chatKey, PositionProvider positionProvider) {
+                  return RxHelper.createLong(emitter -> {
+                      mLiveChatServiceInt.openLiveChatReplay(
+                              chatKey, positionProvider::getPositionMs, emitter::onNext
+                      );
+
+                      emitter.onComplete();
+                  });
+              }
+          """)])
+
+          # ---- MediaServiceCore: api ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatApi.kt", [
+              ("import com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n",
+               "import com.liskovsoft.youtubeapi.chat.gen.LiveChatReplayResult\nimport com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n"),
+              ("    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n",
+               """    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>
+
+              @Headers("Content-Type: application/json")
+              @POST("https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay")
+              fun getLiveChatReplay(@Body chatQuery: String?): Call<LiveChatReplayResult?>
+          """),
+          ])
+
+          # ---- MediaServiceCore: params ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatApiParams.kt", [(
+              "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
+              """        return PostDataHelper.createQueryTV(chatData)
+              }
+
+              fun getLiveChatReplayQuery(chatKey: String, playerOffsetMs: Long): String {
+                  val chatData = String.format(
+                      "\\"continuation\\":\\"%s\\",\\"currentPlayerState\\":{\\"playerOffsetMs\\":\\"%d\\"}", chatKey, playerOffsetMs
+                  )
+                  return PostDataHelper.createQueryTV(chatData)
+              }
+          """)])
+
+          # ---- MediaServiceCore: models ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/gen/LiveChatItems.kt", [(
+              "    val addChatItemAction: AddChatItemAction?\n)\n",
+              """    val addChatItemAction: AddChatItemAction?,
+              val replayChatItemAction: ReplayChatItemAction?
+          )
+
+          internal data class ReplayChatItemAction(
+              val actions: List<LiveChatAction?>?,
+              val videoOffsetTimeMsec: String?
+          )
+          """)])
+
+          create(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/gen/LiveChatReplayResult.kt", """package com.liskovsoft.youtubeapi.chat.gen
+
+          internal data class LiveChatReplayResult(
+              val continuationContents: ContinuationContents?
+          ) {
+              data class ContinuationContents(
+                  val liveChatContinuation: LiveChatContinuation?
+              ) {
+                  data class LiveChatContinuation(
+                      val continuations: List<ReplayContinuationItem?>?,
+                      val actions: List<LiveChatAction?>?
+                  )
+              }
+
+              data class ReplayContinuationItem(
+                  val liveChatReplayContinuationData: ReplayContinuationData?,
+                  val playerSeekContinuationData: ReplayContinuationData?,
+                  val timedContinuationData: ReplayContinuationData?
+              )
+
+              data class ReplayContinuationData(
+                  val continuation: String?,
+                  val timeUntilLastMessageMsec: Int?
+              )
+          }
+
+          internal fun LiveChatReplayResult.getReplayActions() = continuationContents?.liveChatContinuation?.actions
+          internal fun LiveChatReplayResult.getReplayContinuation() = continuationContents?.liveChatContinuation?.continuations?.getOrNull(0)
+              ?.let { it.liveChatReplayContinuationData ?: it.timedContinuationData ?: it.playerSeekContinuationData }
+          """)
+
+          # ---- MediaServiceCore: internal service ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatServiceInt.kt", [
+              ("import com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n",
+               "import com.liskovsoft.youtubeapi.chat.gen.LiveChatReplayResult\nimport com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\nimport com.liskovsoft.youtubeapi.chat.gen.getReplayActions\nimport com.liskovsoft.youtubeapi.chat.gen.getReplayContinuation\n"),
+              ("    private val mApi = RetrofitHelper.create(LiveChatApi::class.java)\n",
+               "    private val mApi = RetrofitHelper.create(LiveChatApi::class.java)\n    private const val SEEK_THRESHOLD_MS = 15_000L\n    private const val MAX_ERRORS = 5\n"),
+              ("    interface OnChatItem {", """    fun openLiveChatReplay(chatKey: String, positionProvider: PositionProvider, onChatItem: OnChatItem) {
+                  var continuationKey: String? = chatKey
+                  var startMs = safePosition(positionProvider, 0)
+                  var lastOffsetMs = startMs
+                  var justRestarted = true
+                  var errors = 0
+
+                  try {
+                      while (true) {
+                          if (continuationKey.isNullOrEmpty()) {
+                              Thread.sleep(1_000)
+                              val pos = safePosition(positionProvider, lastOffsetMs)
+                              if (pos < lastOffsetMs - SEEK_THRESHOLD_MS) {
+                                  continuationKey = chatKey
+                                  startMs = pos
+                                  lastOffsetMs = pos
+                                  justRestarted = true
+                              }
+                              continue
+                          }
+
+                          var result: LiveChatReplayResult? = null
+                          try {
+                              val query = LiveChatApiParams.getLiveChatReplayQuery(continuationKey, startMs)
+                              result = RetrofitHelper.get(mApi.getLiveChatReplay(query))
+                          } catch (e: InterruptedIOException) {
+                              throw InterruptedException()
+                          } catch (e: Throwable) {
+                              Log.e(TAG, "Chat replay request failed: %s", e.message)
+                              if (++errors > MAX_ERRORS) {
+                                  return
+                              }
+                              Thread.sleep(3_000)
+                              continue
+                          }
+                          errors = 0
+
+                          val nextContinuation = result?.getReplayContinuation()?.continuation
+                          val actions = result?.getReplayActions()
+                          var seeked = false
+                          var handled = 0
+
+                          if (actions != null) {
+                              for (action in actions) {
+                                  val replay = action?.replayChatItemAction ?: continue
+                                  val offsetMs = replay.videoOffsetTimeMsec?.toLongOrNull
