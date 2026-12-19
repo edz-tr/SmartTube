@@ -1,5 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
+import android.os.SystemClock;
+
 import com.liskovsoft.mediaserviceinterfaces.LiveChatService;
 import com.liskovsoft.mediaserviceinterfaces.data.ChatItem;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
@@ -14,6 +16,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.UiOptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
+import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 
 import java.util.ArrayList;
@@ -28,6 +31,13 @@ public class ChatController extends BasePlayerController {
     private LiveChatService mChatService;
     private Disposable mChatAction;
     private String mLiveChatKey;
+    private boolean mIsChatReplay;
+
+    // Player konumu takibi (chat replay senkronu için)
+    private volatile long mPositionMs;
+    private volatile long mPositionUpdatedAt;
+    private volatile boolean mPlaying;
+    private volatile float mSpeed = 1f;
 
     @Override
     public void onInit() {
@@ -41,6 +51,8 @@ public class ChatController extends BasePlayerController {
         }
 
         mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;
+        mIsChatReplay = metadata != null && metadata.isLiveChatReplay();
+        updatePosition(getVideo() != null ? getVideo().getPositionMs() : 0);
 
         if (mLiveChatKey != null) {
             getPlayer().setButtonState(R.id.action_chat, getPlayerData().isLiveChatEnabled() ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
@@ -49,6 +61,42 @@ public class ChatController extends BasePlayerController {
         if (getPlayerData().isLiveChatEnabled()) {
             openLiveChat();
         }
+    }
+
+    @Override
+    public void onSeekPositionChanged(long positionMs) {
+        updatePosition(positionMs);
+    }
+
+    @Override
+    public void onPlay() {
+        updatePosition(getCurrentPositionMs());
+        mPlaying = true;
+    }
+
+    @Override
+    public void onPause() {
+        updatePosition(getCurrentPositionMs());
+        mPlaying = false;
+    }
+
+    @Override
+    public void onSpeedChanged(float speed) {
+        updatePosition(getCurrentPositionMs());
+        mSpeed = speed > 0 ? speed : 1f;
+    }
+
+    private void updatePosition(long positionMs) {
+        mPositionMs = Math.max(0, positionMs);
+        mPositionUpdatedAt = SystemClock.elapsedRealtime();
+    }
+
+    private long getCurrentPositionMs() {
+        if (!mPlaying) {
+            return mPositionMs;
+        }
+        long elapsed = SystemClock.elapsedRealtime() - mPositionUpdatedAt;
+        return mPositionMs + (long) (elapsed * mSpeed);
     }
 
     private void openLiveChat() {
@@ -61,7 +109,11 @@ public class ChatController extends BasePlayerController {
         ChatReceiver chatReceiver = new ChatReceiverImpl();
         getPlayer().setChatReceiver(chatReceiver);
 
-        mChatAction = mChatService.openLiveChatObserve(mLiveChatKey)
+        Observable<ChatItem> chatObservable = mIsChatReplay
+                ? mChatService.openLiveChatReplayObserve(mLiveChatKey, this::getCurrentPositionMs)
+                : mChatService.openLiveChatObserve(mLiveChatKey);
+
+        mChatAction = chatObservable
                 .subscribe(
                         chatItem -> {
                             Log.d(TAG, chatItem.getMessage());
@@ -87,98 +139,4 @@ public class ChatController extends BasePlayerController {
     }
 
     @Override
-    public void onButtonLongClicked(int buttonId, int buttonState) {
-        if (buttonId == R.id.action_chat) {
-            String chatCategoryTitle = getContext().getString(R.string.open_chat);
-
-            AppDialogPresenter settingsPresenter = AppDialogPresenter.instance(getContext());
-
-            List<OptionItem> options = new ArrayList<>();
-
-            options.add(UiOptionItem.from(getContext().getString(R.string.option_disabled),
-                    optionItem -> {
-                        enableLiveChat(false);
-                        settingsPresenter.closeDialog();
-                    },
-                    !getPlayerData().isLiveChatEnabled()));
-
-            options.add(UiOptionItem.from(getContext().getString(R.string.chat_left),
-                    optionItem -> {
-                        placeChatLeft(true);
-                        enableLiveChat(true);
-                        settingsPresenter.closeDialog();
-                    },
-                    getPlayerData().isLiveChatEnabled() && isChatPlacedLeft()));
-
-            options.add(UiOptionItem.from(getContext().getString(R.string.chat_right),
-                    optionItem -> {
-                        placeChatLeft(false);
-                        enableLiveChat(true);
-                        settingsPresenter.closeDialog();
-                    },
-                    getPlayerData().isLiveChatEnabled() && !isChatPlacedLeft()));
-
-            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);
-
-            settingsPresenter.showDialog(chatCategoryTitle);
-        }
-    }
-
-    @Override
-    public void onEngineReleased() {
-        disposeActions();
-    }
-
-    @Override
-    public void onFinish() {
-        disposeActions();
-    }
-
-    private void disposeActions() {
-        if (RxHelper.isAnyActionRunning(mChatAction)) {
-            RxHelper.disposeActions(mChatAction);
-            getPlayer().setChatReceiver(null);
-        }
-    }
-
-    private boolean checkItem(ChatItem chatItem) {
-        if (chatItem == null || chatItem.getAuthorName() == null) {
-            return false;
-        }
-
-        String authorName = chatItem.getAuthorName();
-
-        for (String spammer : BLACK_LIST) {
-            if (authorName.toLowerCase().contains(spammer.toLowerCase())) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private void enableLiveChat(boolean enabled) {
-        if (enabled) {
-            openLiveChat();
-        } else {
-            disposeActions();
-        }
-        getPlayerData().setLiveChatEnabled(enabled);
-
-        if (mLiveChatKey != null) {
-            getPlayer().setButtonState(R.id.action_chat, enabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
-        }
-    }
-
-    private void placeChatLeft(boolean left) {
-        if (mLiveChatKey != null) {
-            getPlayerTweaksData().setChatPlacedLeft(left);
-        } else {
-            getPlayerTweaksData().setCommentsPlacedLeft(left);
-        }
-    }
-
-    private boolean isChatPlacedLeft() {
-        return mLiveChatKey != null ? getPlayerTweaksData().isChatPlacedLeft() : getPlayerTweaksData().isCommentsPlacedLeft();
-    }
-}
+    public void onButtonLongClicked
