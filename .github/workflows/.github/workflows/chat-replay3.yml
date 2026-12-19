@@ -1,0 +1,72 @@
+name: Build Chat Replay APK 3
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Token fix
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          MSC = "[STRIPPED 68 bytes]"
+
+          def edit(path, old, new):
+              s = open(path).read()
+              assert old in s, path
+              open(path, "w").write(s.replace(old, new, 1))
+
+          edit(MSC + "next/v2/gen/WatchNextItems.kt",
+              "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
+              "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData? // chat replay\n")
+
+          edit(MSC + "next/v2/gen/WatchNextHelper.kt",
+              "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
+              "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.firstNotNullOfOrNull {\n        it?.reloadContinuationData?.continuation ?: it?.playerSeekContinuationData?.continuation ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n")
+          print("token fix ok")
+          PYEOF
+
+      - name: Add VOD chat replay
+        run: |
+          python3 - <<'PYEOF'
+          s = open(".github/workflows/chat-replay.yml").read()
+          start = s.index("          python3 - <<'PYEOF'")
+          end = s.index("\n      - name: Build APK")
+          lines = s[start:end].split("\n")
+          script = "\n".join(l[10:] if l.startswith("          ") else l for l in lines)
+          open("patch.sh", "w").write(script + "\n")
+          PYEOF
+          bash patch.sh
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleStbetaDebug 2>&1 | tee build.log
+
+      - name: Show errors
+        if: failure()
+        run: |
+          grep -n -E "FAILURE|error:|e: |FAILED|AssertionError" build.log | head -n 50
+          tail -n 40 build.log
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-chat-replay3
+          path: smarttubetv/build/outputs/apk/stbeta/debug/*.apk
+          if-no-files-found: error
