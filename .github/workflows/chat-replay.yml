@@ -1,0 +1,306 @@
+name: Build Chat Replay APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Add VOD chat replay
+        run: |
+          python3 - <<'PYEOF'
+          import os
+
+          ROOT = os.getcwd()
+          MSC = "MediaServiceCore/"
+
+
+          def edit(path, pairs):
+              full = os.path.join(ROOT, path)
+              raw = open(full, newline="").read()
+              nl = "\r\n" if "\r\n" in raw else "\n"
+              s = raw.replace("\r\n", "\n")
+              for old, new in pairs:
+                  assert old in s, "pattern not found in %s: %r" % (path, old[:60])
+                  s = s.replace(old, new, 1)
+              open(full, "w", newline="").write(s.replace("\n", nl))
+
+
+          def create(path, text):
+              full = os.path.join(ROOT, path)
+              open(full, "w", newline="").write(text)
+
+
+          # ---- MediaServiceCore: interface ----
+          edit(MSC + "mediaserviceinterfaces/src/main/java/com/liskovsoft/mediaserviceinterfaces/LiveChatService.java", [(
+              "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n",
+              """    Observable<ChatItem> openLiveChatObserve(String chatKey);
+
+              /**
+               * Chat replay of a finished stream (VOD). Messages are emitted in sync with the player position.
+               */
+              Observable<ChatItem> openLiveChatReplayObserve(String chatKey, PositionProvider positionProvider);
+
+              interface PositionProvider {
+                  long getPositionMs();
+              }
+          """)])
+
+          # ---- MediaServiceCore: service ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/service/YouTubeLiveChatService.java", [(
+              "            emitter.onComplete();\n        });\n    }\n",
+              """            emitter.onComplete();
+                  });
+              }
+
+              @Override
+              public Observable<ChatItem> openLiveChatReplayObserve(String chatKey, PositionProvider positionProvider) {
+                  return RxHelper.createLong(emitter -> {
+                      mLiveChatServiceInt.openLiveChatReplay(
+                              chatKey, positionProvider::getPositionMs, emitter::onNext
+                      );
+
+                      emitter.onComplete();
+                  });
+              }
+          """)])
+
+          # ---- MediaServiceCore: api ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatApi.kt", [
+              ("import com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n",
+               "import com.liskovsoft.youtubeapi.chat.gen.LiveChatReplayResult\nimport com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n"),
+              ("    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n",
+               """    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>
+
+              @Headers("Content-Type: application/json")
+              @POST("https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay")
+              fun getLiveChatReplay(@Body chatQuery: String?): Call<LiveChatReplayResult?>
+          """),
+          ])
+
+          # ---- MediaServiceCore: params ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatApiParams.kt", [(
+              "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
+              """        return PostDataHelper.createQueryTV(chatData)
+              }
+
+              fun getLiveChatReplayQuery(chatKey: String, playerOffsetMs: Long): String {
+                  val chatData = String.format(
+                      "\\"continuation\\":\\"%s\\",\\"currentPlayerState\\":{\\"playerOffsetMs\\":\\"%d\\"}", chatKey, playerOffsetMs
+                  )
+                  return PostDataHelper.createQueryTV(chatData)
+              }
+          """)])
+
+          # ---- MediaServiceCore: models ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/gen/LiveChatItems.kt", [(
+              "    val addChatItemAction: AddChatItemAction?\n)\n",
+              """    val addChatItemAction: AddChatItemAction?,
+              val replayChatItemAction: ReplayChatItemAction? // chat replay (VOD): wraps ordinary actions
+          )
+
+          internal data class ReplayChatItemAction(
+              val actions: List<LiveChatAction?>?,
+              val videoOffsetTimeMsec: String?
+          )
+          """)])
+
+          create(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/gen/LiveChatReplayResult.kt", """package com.liskovsoft.youtubeapi.chat.gen
+
+          internal data class LiveChatReplayResult(
+              val continuationContents: ContinuationContents?
+          ) {
+              data class ContinuationContents(
+                  val liveChatContinuation: LiveChatContinuation?
+              ) {
+                  data class LiveChatContinuation(
+                      val continuations: List<ReplayContinuationItem?>?,
+                      val actions: List<LiveChatAction?>?
+                  )
+              }
+
+              data class ReplayContinuationItem(
+                  val liveChatReplayContinuationData: ReplayContinuationData?,
+                  val playerSeekContinuationData: ReplayContinuationData?,
+                  val timedContinuationData: ReplayContinuationData?
+              )
+
+              data class ReplayContinuationData(
+                  val continuation: String?,
+                  val timeUntilLastMessageMsec: Int?
+              )
+          }
+
+          internal fun LiveChatReplayResult.getReplayActions() = continuationContents?.liveChatContinuation?.actions
+          internal fun LiveChatReplayResult.getReplayContinuation() = continuationContents?.liveChatContinuation?.continuations?.getOrNull(0)
+              ?.let { it.liveChatReplayContinuationData ?: it.timedContinuationData ?: it.playerSeekContinuationData }
+          """)
+
+          # ---- MediaServiceCore: internal service ----
+          edit(MSC + "youtubeapi/src/main/java/com/liskovsoft/youtubeapi/chat/LiveChatServiceInt.kt", [
+              ("import com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\n",
+               "import com.liskovsoft.youtubeapi.chat.gen.LiveChatReplayResult\nimport com.liskovsoft.youtubeapi.chat.gen.LiveChatResult\nimport com.liskovsoft.youtubeapi.chat.gen.getReplayActions\nimport com.liskovsoft.youtubeapi.chat.gen.getReplayContinuation\n"),
+              ("    private val mApi = RetrofitHelper.create(LiveChatApi::class.java)\n",
+               "    private val mApi = RetrofitHelper.create(LiveChatApi::class.java)\n    private const val SEEK_THRESHOLD_MS = 15_000L\n    private const val MAX_ERRORS = 5\n"),
+              ("    interface OnChatItem {", """    /**
+               * Chat replay of a finished stream. Messages are released when the player reaches their time offset.
+               * Seeking is detected by comparing player position with message offsets.
+               */
+              fun openLiveChatReplay(chatKey: String, positionProvider: PositionProvider, onChatItem: OnChatItem) {
+                  var continuationKey: String? = chatKey
+                  var startMs = safePosition(positionProvider, 0)
+                  var lastOffsetMs = startMs
+                  var justRestarted = true
+                  var errors = 0
+
+                  try {
+                      while (true) {
+                          if (continuationKey.isNullOrEmpty()) {
+                              // End of the chat. Wait for backward seek.
+                              Thread.sleep(1_000)
+                              val pos = safePosition(positionProvider, lastOffsetMs)
+                              if (pos < lastOffsetMs - SEEK_THRESHOLD_MS) {
+                                  continuationKey = chatKey
+                                  startMs = pos
+                                  lastOffsetMs = pos
+                                  justRestarted = true
+                              }
+                              continue
+                          }
+
+                          var result: LiveChatReplayResult? = null
+                          try {
+                              val query = LiveChatApiParams.getLiveChatReplayQuery(continuationKey, startMs)
+                              result = RetrofitHelper.get(mApi.getLiveChatReplay(query))
+                          } catch (e: InterruptedIOException) {
+                              throw InterruptedException()
+                          } catch (e: Throwable) {
+                              Log.e(TAG, "Chat replay request failed: %s", e.message)
+                              if (++errors > MAX_ERRORS) {
+                                  return
+                              }
+                              Thread.sleep(3_000)
+                              continue
+                          }
+                          errors = 0
+
+                          val nextContinuation = result?.getReplayContinuation()?.continuation
+                          val actions = result?.getReplayActions()
+                          var seeked = false
+                          var handled = 0
+
+                          if (actions != null) {
+                              for (action in actions) {
+                                  val replay = action?.replayChatItemAction ?: continue
+                                  val offsetMs = replay.videoOffsetTimeMsec?.toLongOrNull() ?: lastOffsetMs
+
+                                  // Wait until the player reaches the message
+                                  var skip = false
+                                  while (true) {
+                                      val pos = safePosition(positionProvider, lastOffsetMs)
+                                      if (pos < lastOffsetMs - SEEK_THRESHOLD_MS || pos > offsetMs + SEEK_THRESHOLD_MS) {
+                                          if (justRestarted && pos > offsetMs) {
+                                              skip = true // old message right after restart: just drop it
+                                          } else {
+                                              seeked = true
+                                              startMs = pos
+                                          }
+                                          break
+                                      }
+                                      if (pos >= offsetMs) break
+                                      Thread.sleep(minOf(offsetMs - pos, 500L))
+                                  }
+
+                                  if (seeked) break
+                                  if (skip) continue
+
+                                  lastOffsetMs = offsetMs
+                                  replay.actions?.forEach { it?.let { item -> onChatItem.onChatItem(ChatItemImpl(item)) } }
+                                  handled++
+                              }
+                          }
+
+                          if (seeked) {
+                              continuationKey = chatKey
+                              lastOffsetMs = startMs
+                              justRestarted = true
+                              continue
+                          }
+
+                          justRestarted = false
+                          continuationKey = nextContinuation
+
+                          if (handled == 0) {
+                              Thread.sleep(1_000) // don't hammer the server
+                          }
+                      }
+                  } catch (e: InterruptedException) {
+                      Log.e(TAG, "Chat replay stopped. Listening thread interrupted.")
+                  }
+              }
+
+              private fun safePosition(positionProvider: PositionProvider, fallback: Long): Long {
+                  return try {
+                      positionProvider.getPositionMs()
+                  } catch (e: Throwable) {
+                      fallback
+                  }
+              }
+
+              interface PositionProvider {
+                  fun getPositionMs(): Long
+              }
+
+              interface OnChatItem {"""),
+          ])
+
+          # ---- SmartTube app: ChatController ----
+          edit("common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/models/playback/controllers/ChatController.java", [
+              ("import com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;",
+               "import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;\nimport com.liskovsoft.smartyoutubetv2.common.app.models.playback.BasePlayerController;"),
+              ("import io.reactivex.disposables.Disposable;",
+               "import io.reactivex.Observable;\nimport io.reactivex.disposables.Disposable;"),
+              ("        mChatAction = mChatService.openLiveChatObserve(mLiveChatKey)\n", """        Video video = getVideo();
+                  // Finished stream (VOD): replay chat in sync with the player position
+                  boolean isReplay = video != null && !video.isLive && !video.isUpcoming;
+
+                  Observable<ChatItem> chatSource = isReplay ?
+                          mChatService.openLiveChatReplayObserve(mLiveChatKey, this::getPlayerPositionMs) :
+                          mChatService.openLiveChatObserve(mLiveChatKey);
+
+                  mChatAction = chatSource
+          """),
+              ("    @Override\n    public void onButtonClicked(", """    private long getPlayerPositionMs() {
+                  return getPlayer() != null ? getPlayer().getPositionMs() : 0;
+              }
+
+              @Override
+              public void onButtonClicked("""),
+          ])
+          print("chat replay patch applied")
+          PYEOF
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleStbetaDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-chat-replay
+          path: smarttubetv/build/outputs/apk/stbeta/debug/*.apk
+          if-no-files-found: error
