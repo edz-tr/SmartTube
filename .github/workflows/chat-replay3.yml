@@ -1,6 +1,136 @@
 name: Build Chat Replay APK 3
 on:
+  name: Build Chat Replay APK 3
+on:
   workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+      - name: Token fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re
+          def find(n):
+              h=glob.glob("**/"+n,recursive=True); print(n,h); assert h,n; return h[0]
+          def edit(p,o,n):
+              s=open(p).read(); assert o in s,p; open(p,"w").write(s.replace(o,n,1))
+          def rx(p,pat,n):
+              s=open(p).read(); s2,c=re.subn(pat,n,s,count=1,flags=re.S); assert c,p; open(p,"w").write(s2)
+          edit(find("WatchNextItems.kt"),
+           "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
+           "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?,\n    val liveChatReplayContinuationData: LiveChatContinuationData?\n")
+          for p in glob.glob("**/*.kt",recursive=True):
+              s=open(p).read()
+              if "invalidationContinuationData" in s and "val liveChatReplayContinuationData" not in s:
+                  s2,c=re.subn(r"(val invalidationContinuationData:\s*[A-Za-z0-9_.]+\?)(\s*,)?",
+                   r"\1,\n    val liveChatReplayContinuationData: LiveChatContinuationData?,\n    val playerSeekContinuationData: LiveChatContinuationData?\2",s)
+                  print("alan eklendi",p,c); open(p,"w").write(s2)
+          edit(find("WatchNextResult.kt"),
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?\n    ) {",
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?,\n        val twoColumnWatchNextResults: TwoColumnWatchNextResults?\n    ) {\n        data class TwoColumnWatchNextResults(\n            val conversationBar: SingleColumnWatchNextResults.ConversationBar?\n        )\n")
+          edit(find("WatchNextHelper.kt"),
+           "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
+           "internal fun WatchNextResult.getLiveChatToken(): String? {\n    val cs = getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations\n        ?: contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer?.continuations\n    return cs?.firstNotNullOfOrNull {\n        it?.playerSeekContinuationData?.continuation ?: it?.reloadContinuationData?.continuation\n            ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n}\n")
+          edit(find("MediaItemMetadata.java"),
+           "    long getDurationMs();\n",
+           "    long getDurationMs();\n    default boolean isLiveChatReplay() { return false; }\n")
+          rx(find("MediaItemMetadataImpl.kt"),
+           r"private val liveChatKeyItem by lazy \{\s*watchNextResult\.getLiveChatToken\(\)\s*\}",
+           "var liveChatKeyOverride: String? = null\n    override fun isLiveChatReplay() = liveChatKeyOverride != null\n    private val liveChatKeyItem get() = liveChatKeyOverride ?: watchNextResult.getLiveChatToken()")
+          p=find("WatchNextService.kt")
+          edit(p,"import com.liskovsoft.youtubeapi.app.AppService\n",
+           "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
+          edit(p,"        return MediaItemMetadataImpl(watchNext).apply {\n",
+           "        return MediaItemMetadataImpl(watchNext).apply {\n            if (videoId != null && durationMs > 0) {\n                try {\n                    liveChatKeyOverride = getWatchNext(WatchNextApiHelper.getWatchNextQuery(AppClient.WEB, videoId, null, 0, null))?.getLiveChatToken()\n                } catch (e: Exception) {}\n            }\n")
+          edit(find("LiveChatApi.kt"),
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n",
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n\n    @Headers(\"Content-Type: application/json\")\n    @POST(\"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay\")\n    fun getLiveChatReplay(@Body chatQuery: String?): Call<LiveChatResult?>\n")
+          edit(find("LiveChatApiParams.kt"),
+           "import com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n",
+           "import com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n")
+          edit(find("LiveChatApiParams.kt"),
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n\n    fun getLiveChatReplayQuery(chatKey: String, offsetMs: Long): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\",\\\"currentPlayerState\\\":{\\\"playerOffsetMs\\\":\\\"%d\\\"}\", chatKey, offsetMs)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n")
+          p=find("LiveChatHelper.kt")
+          s=open(p).read(); print(s)
+          s=s.replace("?.let { it.timedContinuationData ?: it.invalidationContinuationData }",
+           "?.let { it.liveChatReplayContinuationData ?: it.timedContinuationData ?: it.invalidationContinuationData }")
+          open(p,"w").write(s)
+          p=find("LiveChatItems.kt")
+          edit(p,"    val addChatItemAction: AddChatItemAction?\n",
+           "    val addChatItemAction: AddChatItemAction?,\n    val replayChatItemAction: ReplayChatItemAction?\n")
+          edit(p,"internal data class AddChatItemAction(",
+           "internal data class ReplayChatItemAction(\n    val actions: List<LiveChatAction?>?,\n    val videoOffsetTimeMsec: String?\n)\n\ninternal data class AddChatItemAction(")
+          p=find("LiveChatServiceInt.kt")
+          rx(p, r"continuationKey = ([^\n]*\?[^\n]*)\n", r"val nk = \1" + "\n            if (!nk.isNullOrEmpty()) continuationKey = nk\n")
+          edit(p,"    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {",
+           "    @Volatile var positionProvider: (() -> Long)? = null\n    @Volatile var debugText: String = \"debug yok\"\n    private val sessionCounter = java.util.concurrent.atomic.AtomicInteger()\n\n    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {\n        val mySession = sessionCounter.incrementAndGet()")
+          edit(p,"                openLiveChatInt(chatKey, onChatItem)\n",
+           "                if (mySession != sessionCounter.get()) break\n                openLiveChatInt(chatKey, onChatItem, mySession)\n                if (mySession != sessionCounter.get()) break\n")
+          edit(p,"    private fun openLiveChatInt(chatKey: String, onChatItem: OnChatItem) {",
+           "    private fun openLiveChatInt(chatKey: String, onChatItem: OnChatItem, mySession: Int) {")
+          edit(p,"        var continuationKey: String? = chatKey\n        var timeoutMs: Int?\n",
+           "        var continuationKey: String? = chatKey\n        var timeoutMs: Int?\n        var lastPos = -1L\n        var lastTime = 0L\n        var firstFetch = true\n        var shown = 0\n        var fetched = 0\n        var batchInfo = \"grup?\"\n        var nextOffset = -1L\n        var effectiveKey = chatKey\n        var allTried = false\n        val seen = HashSet<String>()\n        fun seeked(now: Long): Boolean {\n            val elapsed = System.currentTimeMillis() - lastTime\n            val s = lastPos >= 0 && (lastPos - now > 10000 || now - lastPos > elapsed + 15000)\n            lastPos = now; lastTime = System.currentTimeMillis()\n            return s\n        }\n        fun fetchAllChatToken(key: String, offsetMs: Long): String? {\n            return try {\n                val url = java.net.URL(\"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8\")\n                val conn = url.openConnection() as java.net.HttpURLConnection\n                conn.requestMethod = \"POST\"\n                conn.setRequestProperty(\"Content-Type\", \"application/json\")\n                conn.doOutput = true\n                conn.outputStream.use { it.write(LiveChatApiParams.getLiveChatReplayQuery(key, offsetMs).toByteArray()) }\n                val code = conn.responseCode\n                val text = (if (code < 400) conn.inputStream else conn.errorStream).bufferedReader().readText()\n                val root = org.json.JSONObject(text)\n                val items = root.optJSONObject(\"continuationContents\")?.optJSONObject(\"liveChatContinuation\")?.optJSONObject(\"header\")?.optJSONObject(\"liveChatHeaderRenderer\")?.optJSONObject(\"viewSelector\")?.optJSONObject(\"sortFilterSubMenuRenderer\")?.optJSONArray(\"subMenuItems\")\n                val cont = items?.optJSONObject(1)?.optJSONObject(\"continuation\")\n                cont?.optJSONObject(\"reloadContinuationData\")?.optString(\"continuation\")?.ifEmpty { null }\n                    ?: cont?.optJSONObject(\"playerSeekContinuationData\")?.optString(\"continuation\")?.ifEmpty { null }\n            } catch (e: Exception) { null }\n        }\n")
+          edit(p,"        while (true) {\n            if (continuationKey.isNullOrEmpty()) {",
+           "        while (true) {\n            if (mySession != sessionCounter.get()) break\n            if (continuationKey.isNullOrEmpty()) {")
+          edit(p,"            val chatResult = getLiveChatResult(continuationKey)\n",
+           "            if (firstFetch && positionProvider != null) { Thread.sleep(2000); firstFetch = false }\n            val pos = positionProvider?.invoke() ?: 0L\n            if (positionProvider != null && seeked(pos)) { continuationKey = effectiveKey; nextOffset = -1L }\n            val fetchPos = if (nextOffset >= 0) nextOffset else maxOf(0L, pos - 10000)\n            if (positionProvider != null && !allTried) { allTried = true; val all = fetchAllChatToken(chatKey, fetchPos); if (!all.isNullOrEmpty()) { effectiveKey = all; continuationKey = all } }\n            val keyHash = ((continuationKey?.hashCode() ?: 0) % 1000 + 1000) % 1000\n            val chatResult = if (positionProvider != null) getLiveChatReplayResult(continuationKey ?: effectiveKey, fetchPos) else getLiveChatResult(continuationKey)\n            if (mySession != sessionCounter.get()) break\n            if (chatResult == null) { debugText = \"pos=\" + pos/1000 + \" sonuc yok \" + batchInfo; Thread.sleep(2000); continue }\n            fetched++\n            val dbgActions = chatResult.getActions()\n            val dbgOffs = dbgActions?.mapNotNull { it?.replayChatItemAction?.videoOffsetTimeMsec?.toLongOrNull() } ?: emptyList()\n            val dbgInner = dbgActions?.sumOf { it?.replayChatItemAction?.actions?.size ?: 0 } ?: 0\n            if (dbgOffs.isNotEmpty()) nextOffset = maxOf(0L, dbgOffs.last() - 5000)\n            batchInfo = \"grup=\" + fetched + \" ic=\" + dbgInner + \" ilk=\" + ((dbgOffs.minOrNull() ?: -1)/1000) + \" son=\" + ((dbgOffs.maxOrNull() ?: -1)/1000) + \" istek=\" + fetchPos/1000 + \" anahtar=\" + keyHash\n            debugText = \"pos=\" + pos/1000 + \" \" + batchInfo + \" gosterilen=\" + shown\n")
+          edit(p,"            val actions = chatResult?.getActions()\n            actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n",
+           "            val actions = chatResult?.getActions()\n            if (positionProvider == null) {\n                actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n            } else {\n                val sorted = actions?.sortedBy { it?.replayChatItemAction?.videoOffsetTimeMsec?.toLongOrNull() ?: 0L }\n                for (a in sorted ?: emptyList()) {\n                    if (mySession != sessionCounter.get()) break\n                    val r = a?.replayChatItemAction\n                    if (r != null) {\n                        val off = r.videoOffsetTimeMsec?.toLongOrNull() ?: 0L\n                        val nowPos = positionProvider?.invoke() ?: 0L\n                        if (seeked(nowPos)) { continuationKey = effectiveKey; nextOffset = -1L; break }\n                        var reset = false\n                        var wait = off - (positionProvider?.invoke() ?: 0L)\n                        if (wait > 0) debugText = \"pos=\" + nowPos/1000 + \" beklenen=\" + off/1000 + \" gosterilen=\" + shown + \" \" + batchInfo\n                        while (wait > 0) {\n                            Thread.sleep(minOf(wait, 500L))\n                            if (mySession != sessionCounter.get()) { reset = true; break }\n                            val now = positionProvider?.invoke() ?: 0L\n                            if (seeked(now)) { reset = true; break }\n                            wait = off - now\n                        }\n                        if (mySession != sessionCounter.get()) break\n                        if (reset) { continuationKey = effectiveKey; nextOffset = -1L; lastPos = positionProvider?.invoke() ?: 0L; lastTime = System.currentTimeMillis(); break }\n                        if ((positionProvider?.invoke() ?: 0L) <= off + 180000) {\n                            r.actions?.forEach { act ->\n                                if (act != null) {\n                                    val item = ChatItemImpl(act)\n                                    val key = off.toString() + \"|\" + item.authorName + \"|\" + item.message\n                                    if (seen.add(key)) { shown++; onChatItem.onChatItem(item) }\n                                }\n                            }\n                        }\n                    } else if (a != null) {\n                        onChatItem.onChatItem(ChatItemImpl(a))\n                    }\n                }\n                lastPos = positionProvider?.invoke() ?: 0L; lastTime = System.currentTimeMillis()\n                if (seen.size > 10000) seen.clear()\n            }\n")
+          edit(p,"            timeoutMs?.run { Thread.sleep(timeoutMs.toLong()) }\n",
+           "            if (positionProvider == null) timeoutMs?.run { Thread.sleep(timeoutMs.toLong()) } else Thread.sleep(200)\n")
+          edit(p,"    private fun getLiveChatResult(chatKey: String): LiveChatResult? {",
+           "    private fun getLiveChatReplayResult(chatKey: String, offsetMs: Long): LiveChatResult? {\n        val chatQuery = LiveChatApiParams.getLiveChatReplayQuery(chatKey, offsetMs)\n        val wrapper = mApi.getLiveChatReplay(chatQuery)\n        return RetrofitHelper.get(wrapper)\n    }\n\n    private fun getLiveChatResult(chatKey: String): LiveChatResult? {")
+          edit(find("LiveChatService.java"),
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n",
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n\n    void setPositionProvider(PositionProvider provider);\n\n    String getDebugText();\n\n    interface PositionProvider {\n        long getPositionMs();\n    }\n")
+          edit(find("YouTubeLiveChatService.java"),
+           "    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {",
+           "    @Override\n    public void setPositionProvider(PositionProvider provider) {\n        mLiveChatServiceInt.setPositionProvider(provider != null ? () -> provider.getPositionMs() : null);\n    }\n\n    @Override\n    public String getDebugText() {\n        return mLiveChatServiceInt.getDebugText();\n    }\n\n    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {")
+          p=find("ChatController.java")
+          rx(p, r"([ ]*)mChatAction = mChatService\.openLiveChatObserve\(mLiveChatKey\)", r"\1RxHelper.disposeActions(mChatAction);" + "\n" + r"\1mChatAction = mChatService.openLiveChatObserve(mLiveChatKey)")
+          edit(p,"    private String mLiveChatKey;\n",
+           "    private String mLiveChatKey;\n    private boolean mIsReplay;\n")
+          edit(p,"        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n",
+           "        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        mIsReplay = metadata != null && metadata.isLiveChatReplay();\n")
+          edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
+           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        mChatService.setPositionProvider(mIsReplay ? () -> getPlayer() != null ? getPlayer().getPositionMs() : 0 : null);\n        {\n            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());\n            handler.postDelayed(new Runnable() {\n                @Override public void run() {\n                    if (getPlayerData().isLiveChatEnabled()) {\n                        android.widget.Toast.makeText(getContext(), \"tekrar=\" + mIsReplay + \" \" + mChatService.getDebugText(), android.widget.Toast.LENGTH_LONG).show();\n                        handler.postDelayed(this, 10000);\n                    }\n                }\n            }, 10000);\n        }\n")
+          edit(p,"            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n",
+           "            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n            android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n            int curWidth = prefs.getInt(\"panel_width\", 300);\n            List<OptionItem> widthOptions = new ArrayList<>();\n            int[] widths = {220, 300, 400};\n            String[] widthNames = {\"Dar\", \"Orta\", \"Geniş\"};\n            for (int i = 0; i < widths.length; i++) {\n                final int w = widths[i];\n                widthOptions.add(UiOptionItem.from(widthNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_width\", w).apply();\n                    settingsPresenter.closeDialog();\n                    if (getPlayerData().isLiveChatEnabled()) openLiveChat();\n                }, curWidth == w));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel genişliği\", widthOptions);\n            int curAlpha = prefs.getInt(\"panel_alpha\", 255);\n            List<OptionItem> bgOptions = new ArrayList<>();\n            int[] alphas = {0, 128, 255};\n            String[] bgNames = {\"Saydam\", \"Yarı saydam\", \"Siyah\"};\n            for (int i = 0; i < alphas.length; i++) {\n                final int a = alphas[i];\n                bgOptions.add(UiOptionItem.from(bgNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_alpha\", a).apply();\n                    settingsPresenter.closeDialog();\n                    if (getPlayerData().isLiveChatEnabled()) openLiveChat();\n                }, curAlpha == a));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel arka planı\", bgOptions);\n")
+          p=find("LiveChatView.java")
+          edit(p,"        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            return;\n        }\n",
+           "        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            applySideWindow(false);\n            return;\n        }\n")
+          edit(p,"        alignChat();\n\n        setVisibility(View.VISIBLE);\n",
+           "        alignChat();\n        applySideWindow(true);\n\n        setVisibility(View.VISIBLE);\n")
+          edit(p,"    private void alignChat() {",
+           "    private void applySideWindow(boolean open) {\n        View parent = (View) getParent();\n        if (parent == null || !(parent.getParent() instanceof ViewGroup)) return;\n        ViewGroup root = (ViewGroup) parent.getParent();\n        android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n        int widthSp = prefs.getInt(\"panel_width\", 300);\n        int alpha = prefs.getInt(\"panel_alpha\", 255);\n        int width = open ? (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, widthSp, getResources().getDisplayMetrics()) : 0;\n        FrameLayout.LayoutParams wrapperLp = (FrameLayout.LayoutParams) parent.getLayoutParams();\n        if (open) wrapperLp.width = width;\n        parent.setLayoutParams(wrapperLp);\n        parent.setBackgroundColor(open ? android.graphics.Color.argb(alpha, 0, 0, 0) : android.graphics.Color.TRANSPARENT);\n        boolean left = PlayerTweaksData.instance(getContext()).isChatPlacedLeft();\n        String[] names = {\"leanback_subtitles\", \"playback_controls_dock\", \"playback_fragment_background\"};\n        for (String name : names) {\n            int id = getResources().getIdentifier(name, \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && v.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();\n                lp.leftMargin = left ? width : 0;\n                lp.rightMargin = left ? 0 : width;\n                v.setLayoutParams(lp);\n            }\n        }\n        root.post(() -> {\n            int id = getResources().getIdentifier(\"surface_root\", \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && root.getWidth() > 0) {\n                float scale = open ? (root.getWidth() - width) / (float) root.getWidth() : 1f;\n                v.setPivotX(left ? v.getWidth() : 0);\n                v.setPivotY(v.getHeight() / 2f);\n                v.setScaleX(scale);\n                v.setScaleY(scale);\n            }\n        });\n    }\n\n    private void alignChat() {")
+          p="smarttubetv/build.gradle"; s=open(p).read(); s=re.sub(r"[^\n]*abiFilters[^\n]*\n", "", s); s=re.sub(r"include\s+'armeabi-v7a'(?:\s*,\s*'(?:arm64-v8a|x86)')+", "include 'armeabi-v7a'", s); s=s.replace("universalApk true", "universalApk false"); open(p,"w").write(s)
+          print("token fix ok")
+          PYEOF
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleStbetaDebug 2>&1 | tee build.log
+      - name: Show errors
+        if: failure()
+        run: |
+          grep -n -E "FAILURE|error:|e: |FAILED|AssertionError" build.log | head -n 50
+          tail -n 40 build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-chat-replay3
+          path: smarttubetv/build/outputs/apk/stbeta/debug/*.apk
+          if-no-files-found: error:
 jobs:
   build:
     runs-on: ubuntu-latest
