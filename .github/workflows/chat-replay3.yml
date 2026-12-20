@@ -40,6 +40,15 @@ jobs:
            "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
           edit(p,"        return MediaItemMetadataImpl(watchNext).apply {\n",
            "        return MediaItemMetadataImpl(watchNext).apply {\n            if (liveChatKey == null && videoId != null) {\n                try {\n                    liveChatKeyOverride = getWatchNext(WatchNextApiHelper.getWatchNextQuery(AppClient.WEB, videoId, null, 0, null))?.getLiveChatToken()\n                } catch (e: Exception) {}\n            }\n")
+          p=find("ChatController.java")
+          edit(p,"import com.liskovsoft.sharedutils.mylogger.Log;\n",
+           "import com.liskovsoft.sharedutils.mylogger.Log;\nimport com.liskovsoft.sharedutils.helpers.MessageHelpers;\n")
+          edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
+           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        MessageHelpers.showMessage(getContext(), \"Chat token: \" + mLiveChatKey.length());\n")
+          edit(p,"                            Log.e(TAG, error.getMessage());\n",
+           "                            Log.e(TAG, error.getMessage());\n                            MessageHelpers.showMessage(getContext(), \"Chat hata: \" + error);\n")
+          edit(p,"                        () -> Log.e(TAG, \"Live chat session has been closed\")\n",
+           "                        () -> MessageHelpers.showMessage(getContext(), \"Chat kapandi\")\n")
           print("token fix ok")
           PYEOF
       - name: Add VOD chat replay
