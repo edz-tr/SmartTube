@@ -16,14 +16,19 @@ jobs:
       - name: Token fix
         run: |
           python3 - <<'PYEOF'
-          MSC = "[STRIPPED 68 bytes]"
+          import glob
+          def find(name):
+              hits = glob.glob("**/" + name, recursive=True)
+              print(name, hits)
+              assert hits, name
+              return hits[0]
           def edit(p, o, n):
               s = open(p).read(); assert o in s, p
               open(p, "w").write(s.replace(o, n, 1))
-          edit(MSC + "next/v2/gen/WatchNextItems.kt",
+          edit(find("WatchNextItems.kt"),
               "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
               "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?\n")
-          edit(MSC + "next/v2/gen/WatchNextHelper.kt",
+          edit(find("WatchNextHelper.kt"),
               "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
               "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.firstNotNullOfOrNull {\n        it?.reloadContinuationData?.continuation ?: it?.playerSeekContinuationData?.continuation ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n")
           print("token fix ok")
