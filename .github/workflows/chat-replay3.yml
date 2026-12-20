@@ -1,4 +1,4 @@
-name: Build Chat Replay APK 3
+name: Build Edzapp APK
 on:
   workflow_dispatch:
 jobs:
@@ -153,6 +153,51 @@ jobs:
           p="smarttubetv/build.gradle"; s=open(p).read(); s=re.sub(r"[^\n]*abiFilters[^\n]*\n", "", s); s=re.sub(r"include\s+'armeabi-v7a'(?:\s*,\s*'(?:arm64-v8a|x86)')+", "include 'armeabi-v7a'", s); s=s.replace("universalApk true", "universalApk false"); open(p,"w").write(s)
           print("token fix ok")
           PYEOF
+      - name: Edzapp personalization
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re, os
+          for p in glob.glob("**/build.gradle", recursive=True):
+              s = open(p).read()
+              s2 = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "edz.tr"', s)
+              s2 = re.sub(r"applicationId\s+'[^']+'", "applicationId 'edz.tr'", s2)
+              if s2 != s:
+                  open(p, "w").write(s2); print("paket", p)
+          for p in glob.glob("**/res/values*/strings.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              s2 = s.replace("SmartTube TV", "Edzapp").replace("SmartTube", "Edzapp")
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("isim", p)
+          logo = '''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#2B2B2B" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#E8E8E8" android:pathData="M32,26h46l-6,12H44v8h24l-6,12H44v8h34l-6,12H32z"/>
+          </vector>
+          '''
+          for d in glob.glob("**/src/main/res/drawable", recursive=True):
+              open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
+              print("logo", d)
+          for p in glob.glob("**/src/main/AndroidManifest.xml", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s = re.sub(r'android:label="[^"]*"', 'android:label="Edzapp"', s, count=1)
+              s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
+              open(p, "w", encoding="utf-8").write(s); print("manifest", p)
+          for p in glob.glob("**/res/values*/colors.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              def fix(m):
+                  name, val = m.group(1).lower(), m.group(2)
+                  if "accent" in name or "primary" in name: val = "#FFFFFF"
+                  elif "background" in name: val = "#111111"
+                  return m.group(0).replace(m.group(2), val)
+              s2 = re.sub(r'<color name="([^"]+)">(#[0-9A-Fa-f]+)</color>', fix, s)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("renk", p)
+          print("edzapp ok")
+          PYEOF
       - name: Build APK
         run: |
           chmod +x gradlew
@@ -165,6 +210,6 @@ jobs:
           tail -n 20 build.log
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartTube-chat-replay3-stable
+          name: Edzapp-stable
           path: smarttubetv/build/outputs/apk/ststable/debug/*.apk
           if-no-files-found: error
