@@ -89,6 +89,13 @@ jobs:
            "        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        mIsLive = metadata != null && metadata.isLive();\n")
           edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
            "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        mChatService.setPositionProvider(mIsLive ? null : () -> getPlayer() != null ? getPlayer().getPositionMs() : 0);\n")
+          p=find("LiveChatView.java")
+          edit(p,"        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            return;\n        }\n",
+           "        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            applySideWindow(false);\n            return;\n        }\n")
+          edit(p,"        alignChat();\n\n        setVisibility(View.VISIBLE);\n",
+           "        alignChat();\n        applySideWindow(true);\n\n        setVisibility(View.VISIBLE);\n")
+          edit(p,"    private void alignChat() {",
+           "    private void applySideWindow(boolean open) {\n        View parent = (View) getParent();\n        if (parent == null || !(parent.getParent() instanceof ViewGroup)) return;\n        ViewGroup root = (ViewGroup) parent.getParent();\n        int width = open ? (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 300, getResources().getDisplayMetrics()) : 0;\n        boolean left = PlayerTweaksData.instance(getContext()).isChatPlacedLeft();\n        String[] names = {\"surface_root\", \"leanback_subtitles\", \"playback_controls_dock\", \"playback_fragment_background\"};\n        for (String name : names) {\n            int id = getResources().getIdentifier(name, \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && v.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();\n                lp.leftMargin = left ? width : 0;\n                lp.rightMargin = left ? 0 : width;\n                v.setLayoutParams(lp);\n            }\n        }\n    }\n\n    private void alignChat() {")
           print("token fix ok")
           PYEOF
       - name: Build APK
