@@ -32,9 +32,12 @@ jobs:
           edit(find("WatchNextHelper.kt"),
            "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
            "internal fun WatchNextResult.getLiveChatToken(): String? {\n    val cs = getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations\n        ?: contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer?.continuations\n    return cs?.firstNotNullOfOrNull {\n        it?.playerSeekContinuationData?.continuation ?: it?.reloadContinuationData?.continuation\n            ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n}\n")
+          edit(find("MediaItemMetadata.java"),
+           "    long getDurationMs();\n",
+           "    long getDurationMs();\n    default boolean isLiveChatReplay() { return false; }\n")
           rx(find("MediaItemMetadataImpl.kt"),
            r"private val liveChatKeyItem by lazy \{\s*watchNextResult\.getLiveChatToken\(\)\s*\}",
-           "var liveChatKeyOverride: String? = null\n    private val liveChatKeyItem get() = liveChatKeyOverride ?: watchNextResult.getLiveChatToken()")
+           "var liveChatKeyOverride: String? = null\n    override fun isLiveChatReplay() = liveChatKeyOverride != null\n    private val liveChatKeyItem get() = liveChatKeyOverride ?: watchNextResult.getLiveChatToken()")
           p=find("WatchNextService.kt")
           edit(p,"import com.liskovsoft.youtubeapi.app.AppService\n",
            "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
@@ -84,34 +87,13 @@ jobs:
            "    @Override\n    public void setPositionProvider(PositionProvider provider) {\n        mLiveChatServiceInt.setPositionProvider(provider != null ? () -> provider.getPositionMs() : null);\n    }\n\n    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {")
           p=find("ChatController.java")
           edit(p,"    private String mLiveChatKey;\n",
-           "    private String mLiveChatKey;\n    private boolean mIsLive;\n")
+           "    private String mLiveChatKey;\n    private boolean mIsReplay;\n")
           edit(p,"        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n",
-           "        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        mIsLive = metadata != null && metadata.isLive();\n")
+           "        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        mIsReplay = metadata != null && metadata.isLiveChatReplay();\n")
           edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
-           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        mChatService.setPositionProvider(mIsLive ? null : () -> getPlayer() != null ? getPlayer().getPositionMs() : 0);\n")
+           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        mChatService.setPositionProvider(mIsReplay ? () -> getPlayer() != null ? getPlayer().getPositionMs() : 0 : null);\n")
           edit(p,"            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n",
            "            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n            android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n            int curWidth = prefs.getInt(\"panel_width\", 300);\n            List<OptionItem> widthOptions = new ArrayList<>();\n            int[] widths = {220, 300, 400};\n            String[] widthNames = {\"Dar\", \"Orta\", \"Geniş\"};\n            for (int i = 0; i < widths.length; i++) {\n                final int w = widths[i];\n                widthOptions.add(UiOptionItem.from(widthNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_width\", w).apply();\n                    settingsPresenter.closeDialog();\n                    if (getPlayerData().isLiveChatEnabled()) openLiveChat();\n                }, curWidth == w));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel genişliği\", widthOptions);\n            int curAlpha = prefs.getInt(\"panel_alpha\", 255);\n            List<OptionItem> bgOptions = new ArrayList<>();\n            int[] alphas = {0, 128, 255};\n            String[] bgNames = {\"Saydam\", \"Yarı saydam\", \"Siyah\"};\n            for (int i = 0; i < alphas.length; i++) {\n                final int a = alphas[i];\n                bgOptions.add(UiOptionItem.from(bgNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_alpha\", a).apply();\n                    settingsPresenter.closeDialog();\n                    if (getPlayerData().isLiveChatEnabled()) openLiveChat();\n                }, curAlpha == a));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel arka planı\", bgOptions);\n")
           p=find("LiveChatView.java")
           edit(p,"        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            return;\n        }\n",
-           "        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            applySideWindow(false);\n            return;\n        }\n")
-          edit(p,"        alignChat();\n\n        setVisibility(View.VISIBLE);\n",
-           "        alignChat();\n        applySideWindow(true);\n\n        setVisibility(View.VISIBLE);\n")
-          edit(p,"    private void alignChat() {",
-           "    private void applySideWindow(boolean open) {\n        View parent = (View) getParent();\n        if (parent == null || !(parent.getParent() instanceof ViewGroup)) return;\n        ViewGroup root = (ViewGroup) parent.getParent();\n        android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n        int widthSp = prefs.getInt(\"panel_width\", 300);\n        int alpha = prefs.getInt(\"panel_alpha\", 255);\n        int width = open ? (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, widthSp, getResources().getDisplayMetrics()) : 0;\n        FrameLayout.LayoutParams wrapperLp = (FrameLayout.LayoutParams) parent.getLayoutParams();\n        if (open) wrapperLp.width = width;\n        parent.setLayoutParams(wrapperLp);\n        parent.setBackgroundColor(open ? android.graphics.Color.argb(alpha, 0, 0, 0) : android.graphics.Color.TRANSPARENT);\n        boolean left = PlayerTweaksData.instance(getContext()).isChatPlacedLeft();\n        String[] names = {\"surface_root\", \"leanback_subtitles\", \"playback_controls_dock\", \"playback_fragment_background\"};\n        for (String name : names) {\n            int id = getResources().getIdentifier(name, \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && v.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();\n                lp.leftMargin = left ? width : 0;\n                lp.rightMargin = left ? 0 : width;\n                v.setLayoutParams(lp);\n            }\n        }\n    }\n\n    private void alignChat() {")
-          print("token fix ok")
-          PYEOF
-      - name: Build APK
-        run: |
-          chmod +x gradlew
-          set -o pipefail
-          ./gradlew assembleStbetaDebug 2>&1 | tee build.log
-      - name: Show errors
-        if: failure()
-        run: |
-          grep -n -E "FAILURE|error:|e: |FAILED|AssertionError" build.log | head -n 50
-          tail -n 40 build.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SmartTube-chat-replay3
-          path: smarttubetv/build/outputs/apk/stbeta/debug/*.apk
-          if-no-files-found: error
+           "        if (mChatReceiver
