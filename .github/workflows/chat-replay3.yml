@@ -51,7 +51,7 @@ jobs:
            "import com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n")
           edit(find("LiveChatApiParams.kt"),
            "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
-           "        return PostDataHelper.createQueryTV(chatData)\n    }\n\n    fun getLiveChatReplayQuery(chatKey: String, offsetMs: Long): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\",\\\"currentPlayerState\\\":{\\\"playerOffsetMs\\\":\\\"%d\\\"}\", chatKey, offsetMs)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n")
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n\n    fun getLiveChatReplayQuery(chatKey: String, offsetMs: Long): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\",\\\"currentPlayerState\\\":{\\\"playerOffsetMs\\\":%d}\", chatKey, offsetMs)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n")
           edit(find("LiveChatHelper.kt"),
            "    ?.let { it.timedContinuationData ?: it.invalidationContinuationData }",
            "    ?.let { it.liveChatReplayContinuationData ?: it.playerSeekContinuationData ?: it.timedContinuationData ?: it.invalidationContinuationData }")
