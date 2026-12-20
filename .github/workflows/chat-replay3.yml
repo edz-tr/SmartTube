@@ -16,31 +16,40 @@ jobs:
       - name: Token fix
         run: |
           python3 - <<'PYEOF'
-          import glob
-          def find(name):
-              hits = glob.glob("**/" + name, recursive=True)
-              print(name, hits)
-              assert hits, name
-              return hits[0]
-          def edit(p, o, n):
-              s = open(p).read(); assert o in s, p
-              open(p, "w").write(s.replace(o, n, 1))
+          import glob, re
+          def find(n):
+              h=glob.glob("**/"+n,recursive=True); print(n,h); assert h,n; return h[0]
+          def edit(p,o,n):
+              s=open(p).read(); assert o in s,p; open(p,"w").write(s.replace(o,n,1))
+          def rx(p,pat,n):
+              s=open(p).read(); s2,c=re.subn(pat,n,s,count=1,flags=re.S); assert c,p; open(p,"w").write(s2)
           edit(find("WatchNextItems.kt"),
-              "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
-              "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?\n")
+           "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
+           "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?\n")
+          edit(find("WatchNextResult.kt"),
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?\n    ) {",
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?,\n        val twoColumnWatchNextResults: TwoColumnWatchNextResults?\n    ) {\n        data class TwoColumnWatchNextResults(\n            val conversationBar: SingleColumnWatchNextResults.ConversationBar?\n        )\n")
           edit(find("WatchNextHelper.kt"),
-              "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
-              "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.firstNotNullOfOrNull {\n        it?.reloadContinuationData?.continuation ?: it?.playerSeekContinuationData?.continuation ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n")
+           "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
+           "internal fun WatchNextResult.getLiveChatToken(): String? {\n    val cs = getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations\n        ?: contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer?.continuations\n    return cs?.firstNotNullOfOrNull {\n        it?.playerSeekContinuationData?.continuation ?: it?.reloadContinuationData?.continuation\n            ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n}\n")
+          rx(find("MediaItemMetadataImpl.kt"),
+           r"private val liveChatKeyItem by lazy \{\s*watchNextResult\.getLiveChatToken\(\)\s*\}",
+           "var liveChatKeyOverride: String? = null\n    private val liveChatKeyItem get() = liveChatKeyOverride ?: watchNextResult.getLiveChatToken()")
+          p=find("WatchNextService.kt")
+          edit(p,"import com.liskovsoft.youtubeapi.app.AppService\n",
+           "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
+          edit(p,"        return MediaItemMetadataImpl(watchNext).apply {\n",
+           "        return MediaItemMetadataImpl(watchNext).apply {\n            if (liveChatKey == null && videoId != null) {\n                try {\n                    liveChatKeyOverride = getWatchNext(WatchNextApiHelper.getWatchNextQuery(AppClient.WEB, videoId, null, 0, null))?.getLiveChatToken()\n                } catch (e: Exception) {}\n            }\n")
           print("token fix ok")
           PYEOF
       - name: Add VOD chat replay
         run: |
           python3 - <<'PYEOF'
-          s = open(".github/workflows/chat-replay.yml").read()
-          a = s.index("          python3 - <<'PYEOF'")
-          b = s.index("\n      - name: Build APK")
-          lines = s[a:b].split("\n")
-          open("patch.sh", "w").write("\n".join(l[10:] if l.startswith("          ") else l for l in lines) + "\n")
+          s=open(".github/workflows/chat-replay.yml").read()
+          a=s.index("          python3 - <<'PYEOF'")
+          b=s.index("\n      - name: Build APK")
+          lines=s[a:b].split("\n")
+          open("patch.sh","w").write("\n".join(l[10:] if l.startswith("          ") else l for l in lines)+"\n")
           PYEOF
           bash patch.sh
       - name: Build APK
