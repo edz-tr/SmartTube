@@ -179,13 +179,24 @@ jobs:
           for d in glob.glob("**/src/main/res/drawable", recursive=True):
               open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
               print("logo", d)
-          for p in glob.glob("**/src/main/AndroidManifest.xml", recursive=True):
+          for p in glob.glob("smarttubetv/src/main/AndroidManifest.xml"):
               s = open(p, encoding="utf-8").read()
               s = re.sub(r'android:label="[^"]*"', 'android:label="Edzapp"', s, count=1)
               s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
               s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
               s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
               open(p, "w", encoding="utf-8").write(s); print("manifest", p)
+          # Ic logo: adi logo/banner/launcher/splash gecen her seyi E yap
+          for p in glob.glob("**/src/main/res/**/*.xml", recursive=True):
+              if "values" in p: continue
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
+          for p in glob.glob("**/src/main/res/drawable*/*.xml", recursive=True):
+              base = os.path.basename(p).lower()
+              if any(k in base for k in ["logo", "banner", "launcher", "splash"]) and "edz_logo" not in base:
+                  open(p, "w", encoding="utf-8").write(logo); print("logo dosyasi", p)
           for p in glob.glob("**/res/values*/colors.xml", recursive=True):
               s = open(p, encoding="utf-8", errors="ignore").read()
               def fix(m):
