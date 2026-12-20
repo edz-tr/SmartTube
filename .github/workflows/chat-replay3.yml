@@ -186,6 +186,10 @@ jobs:
               s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
               s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
               open(p, "w", encoding="utf-8").write(s); print("manifest", p)
+          for p in glob.glob("**/google-services.json", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2 = re.sub(r'"package_name"\s*:\s*"[^"]+"', '"package_name": "edz.tr"', s)
+              open(p, "w", encoding="utf-8").write(s2); print("google paketi", p)
           # Ic logo: adi logo/banner/launcher/splash gecen her seyi E yap
           for p in glob.glob("**/src/main/res/**/*.xml", recursive=True):
               if "values" in p: continue
