@@ -166,6 +166,7 @@ jobs:
           for p in glob.glob("**/res/values*/strings.xml", recursive=True):
               s = open(p, encoding="utf-8", errors="ignore").read()
               s2 = s.replace("SmartTube TV", "Edzapp").replace("SmartTube", "Edzapp")
+              s2 = re.sub(r'(<string name="app_name"[^>]*>)[^<]*(</string>)', r'\1Edzapp\2', s2)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("isim", p)
           logo = '''<?xml version="1.0" encoding="utf-8"?>
@@ -179,19 +180,15 @@ jobs:
           for d in glob.glob("**/src/main/res/drawable", recursive=True):
               open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
               print("logo", d)
-          for p in glob.glob("**/src/main/AndroidManifest.xml", recursive=True):
+          for p in glob.glob("smarttubetv/src/main/AndroidManifest.xml"):
               s = open(p, encoding="utf-8").read()
-              if "<application" not in s:
-                  continue
               if "xmlns:tools" not in s:
                   s = s.replace("<manifest", '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
-              if p.startswith("smarttubetv/"):
-                  s = re.sub(r'android:label="[^"]*"', 'android:label="Edzapp"', s, count=1)
-                  s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
-                  s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
-                  s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
+              s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
               if "tools:replace" not in s:
-                  s = s.replace("<application", '<application tools:replace="android:label,android:icon,android:roundIcon,android:banner"', 1)
+                  s = s.replace("<application", '<application tools:replace="android:icon,android:roundIcon,android:banner"', 1)
               open(p, "w", encoding="utf-8").write(s); print("manifest", p)
           for p in glob.glob("**/google-services.json", recursive=True):
               s = open(p, encoding="utf-8").read()
@@ -228,7 +225,8 @@ jobs:
       - name: Show errors
         if: failure()
         run: |
-          grep -n -B3 -A3 -E "^e: |error:|FAILED|FAILURE|AssertionError|Unresolved|Manifest merger|Attribute |Suggestion|uses-sdk|provider" build.log | head -n 80
+          grep -n -B3 -A3 -E "^e: |error:|FAILED|FAILURE|AssertionError|Unresolved|Manifest merger|Attribute |Suggestion" build.log | head -n 80
+          find . -name "*manifest-merger*report*.txt" -exec echo "== {}" \; -exec grep -A5 -i "error" {} \; | head -n 80
           tail -n 20 build.log
       - uses: actions/upload-artifact@v4
         with:
