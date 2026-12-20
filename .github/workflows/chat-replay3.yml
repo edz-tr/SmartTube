@@ -25,7 +25,7 @@ jobs:
               s=open(p).read(); s2,c=re.subn(pat,n,s,count=1,flags=re.S); assert c,p; open(p,"w").write(s2)
           edit(find("WatchNextItems.kt"),
            "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
-           "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?\n")
+           "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?,\n    val liveChatReplayContinuationData: LiveChatContinuationData?\n")
           edit(find("WatchNextResult.kt"),
            "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?\n    ) {",
            "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?,\n        val twoColumnWatchNextResults: TwoColumnWatchNextResults?\n    ) {\n        data class TwoColumnWatchNextResults(\n            val conversationBar: SingleColumnWatchNextResults.ConversationBar?\n        )\n")
@@ -40,27 +40,47 @@ jobs:
            "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
           edit(p,"        return MediaItemMetadataImpl(watchNext).apply {\n",
            "        return MediaItemMetadataImpl(watchNext).apply {\n            if (liveChatKey == null && videoId != null) {\n                try {\n                    liveChatKeyOverride = getWatchNext(WatchNextApiHelper.getWatchNextQuery(AppClient.WEB, videoId, null, 0, null))?.getLiveChatToken()\n                } catch (e: Exception) {}\n            }\n")
+          edit(find("LiveChatApi.kt"),
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n",
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n\n    @Headers(\"Content-Type: application/json\")\n    @POST(\"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay\")\n    fun getLiveChatReplay(@Body chatQuery: String?): Call<LiveChatResult?>\n")
+          edit(find("LiveChatApiParams.kt"),
+           "import com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n",
+           "import com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n")
+          edit(find("LiveChatApiParams.kt"),
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n\n    fun getLiveChatReplayQuery(chatKey: String, offsetMs: Long): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\",\\\"currentPlayerState\\\":{\\\"playerOffsetMs\\\":\\\"%d\\\"}\", chatKey, offsetMs)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n")
+          edit(find("LiveChatHelper.kt"),
+           "    ?.let { it.timedContinuationData ?: it.invalidationContinuationData }",
+           "    ?.let { it.liveChatReplayContinuationData ?: it.playerSeekContinuationData ?: it.timedContinuationData ?: it.invalidationContinuationData }")
+          p=find("LiveChatItems.kt")
+          edit(p,"    val addChatItemAction: AddChatItemAction?\n",
+           "    val addChatItemAction: AddChatItemAction?,\n    val replayChatItemAction: ReplayChatItemAction?\n")
+          edit(p,"internal data class AddChatItemAction(",
+           "internal data class ReplayChatItemAction(\n    val actions: List<LiveChatAction?>?,\n    val videoOffsetTimeMsec: String?\n)\n\ninternal data class AddChatItemAction(")
+          p=find("LiveChatServiceInt.kt")
+          edit(p,"    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {",
+           "    @Volatile var positionProvider: (() -> Long)? = null\n\n    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {")
+          edit(p,"            val chatResult = getLiveChatResult(continuationKey)\n",
+           "            val pos = positionProvider?.invoke() ?: 0L\n            val chatResult = if (positionProvider != null) getLiveChatReplayResult(continuationKey, pos) else getLiveChatResult(continuationKey)\n")
+          edit(p,"            val actions = chatResult?.getActions()\n            actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n",
+           "            val actions = chatResult?.getActions()\n            if (positionProvider == null) {\n                actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n            } else {\n                actions?.forEach { a ->\n                    val r = a?.replayChatItemAction\n                    if (r != null) {\n                        val off = r.videoOffsetTimeMsec?.toLongOrNull() ?: 0L\n                        var wait = off - (positionProvider?.invoke() ?: 0L)\n                        while (wait > 0) {\n                            Thread.sleep(minOf(wait, 500L))\n                            val now = positionProvider?.invoke() ?: 0L\n                            if (now > off + 15000) break\n                            wait = off - now\n                        }\n                        if ((positionProvider?.invoke() ?: 0L) <= off + 15000) {\n                            r.actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n                        }\n                    } else if (a != null) {\n                        onChatItem.onChatItem(ChatItemImpl(a))\n                    }\n                }\n            }\n")
+          edit(p,"    private fun getLiveChatResult(chatKey: String): LiveChatResult? {",
+           "    private fun getLiveChatReplayResult(chatKey: String, offsetMs: Long): LiveChatResult? {\n        val chatQuery = LiveChatApiParams.getLiveChatReplayQuery(chatKey, offsetMs)\n        val wrapper = mApi.getLiveChatReplay(chatQuery)\n        return RetrofitHelper.get(wrapper)\n    }\n\n    private fun getLiveChatResult(chatKey: String): LiveChatResult? {")
+          edit(find("LiveChatService.java"),
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n",
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n\n    void setPositionProvider(PositionProvider provider);\n\n    interface PositionProvider {\n        long getPositionMs();\n    }\n")
+          edit(find("YouTubeLiveChatService.java"),
+           "    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {",
+           "    @Override\n    public void setPositionProvider(PositionProvider provider) {\n        mLiveChatServiceInt.setPositionProvider(provider != null ? () -> provider.getPositionMs() : null);\n    }\n\n    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {")
           p=find("ChatController.java")
           edit(p,"import com.liskovsoft.sharedutils.mylogger.Log;\n",
            "import com.liskovsoft.sharedutils.mylogger.Log;\nimport com.liskovsoft.sharedutils.helpers.MessageHelpers;\n")
           edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
-           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        MessageHelpers.showMessage(getContext(), \"Chat token: \" + mLiveChatKey.length());\n")
+           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        mChatService.setPositionProvider(() -> getPlayer() != null ? getPlayer().getPositionMs() : 0);\n        MessageHelpers.showMessage(getContext(), \"Chat token: \" + mLiveChatKey.length());\n")
           edit(p,"                            Log.e(TAG, error.getMessage());\n",
            "                            Log.e(TAG, error.getMessage());\n                            MessageHelpers.showMessage(getContext(), \"Chat hata: \" + error);\n")
-          edit(p,"                        () -> Log.e(TAG, \"Live chat session has been closed\")\n",
-           "                        () -> MessageHelpers.showMessage(getContext(), \"Chat kapandi\")\n")
           print("token fix ok")
           PYEOF
-      - name: Add VOD chat replay
-        run: |
-          python3 - <<'PYEOF'
-          s=open(".github/workflows/chat-replay.yml").read()
-          a=s.index("          python3 - <<'PYEOF'")
-          b=s.index("\n      - name: Build APK")
-          lines=s[a:b].split("\n")
-          open("patch.sh","w").write("\n".join(l[10:] if l.startswith("          ") else l for l in lines)+"\n")
-          PYEOF
-          bash patch.sh
       - name: Build APK
         run: |
           chmod +x gradlew
