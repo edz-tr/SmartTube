@@ -1,0 +1,65 @@
+import glob, re
+# Arama yazisi on duzeltmesi
+for p in glob.glob("**/src/*/res/layout*/*.xml", recursive=True):
+    s = open(p, encoding="utf-8", errors="ignore").read()
+    if "search" not in p.lower() and "search" not in s.lower():
+        continue
+    def fix_tag(m):
+        tag = m.group(0)
+        if "android:textColor=" in tag:
+            return tag
+        if tag.endswith("/>"):
+            return tag[:-2] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD" />'
+        return tag[:-1] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD">'
+    s2 = re.sub(r'<(?:EditText|TextView|androidx\.appcompat\.widget\.AppCompatEditText|androidx\.appcompat\.widget\.AppCompatTextView)\b[^>]*>', fix_tag, s)
+    if s2 != s:
+        open(p, "w", encoding="utf-8").write(s2)
+        print("on duzeltme", p)
+# Baslik duzeltmesi
+method = '''
+    private void applyEdzHeader() {
+        try {
+            if (!(getParent() instanceof android.view.ViewGroup)) return;
+            android.view.ViewGroup parent = (android.view.ViewGroup) getParent();
+            android.view.View hdr = parent.findViewWithTag("edz_chat_header");
+            if (hdr == null) {
+                android.widget.LinearLayout bar = new android.widget.LinearLayout(getContext());
+                bar.setTag("edz_chat_header");
+                bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                bar.setPadding(pad, pad / 2, pad, pad / 2);
+                android.widget.TextView title = new android.widget.TextView(getContext());
+                title.setText("Canlı sohbet");
+                title.setTextColor(0xFFFFFFFF);
+                title.setTextSize(18);
+                title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                bar.addView(title, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                android.widget.TextView close = new android.widget.TextView(getContext());
+                close.setText("✕");
+                close.setTextColor(0xFFFFFFFF);
+                close.setTextSize(18);
+                close.setPadding(pad, 0, 0, 0);
+                close.setOnClickListener(v -> setVisibility(android.view.View.GONE));
+                bar.addView(close);
+                android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.gravity = android.view.Gravity.TOP;
+                parent.addView(bar, lp);
+                hdr = bar;
+            }
+            int alpha = getContext().getSharedPreferences("chat_replay", 0).getInt("panel_alpha", 255);
+            hdr.setBackgroundColor(alpha == 254 ? android.graphics.Color.rgb(45, 45, 45) : android.graphics.Color.argb(alpha, 0, 0, 0));
+            hdr.setVisibility(getVisibility());
+            hdr.bringToFront();
+        } catch (Exception ignored) {}
+    }
+'''
+for p in glob.glob("**/LiveChatView.java", recursive=True):
+    s = open(p, encoding="utf-8").read()
+    if "applyEdzHeader" not in s:
+        s = s.replace("        alignChat();\n", "        alignChat();\n        applyEdzHeader();\n", 1)
+        idx = s.rstrip().rfind("}")
+        s = s[:idx] + method + s[idx:]
+        open(p, "w", encoding="utf-8").write(s)
+        print("baslik duzeltildi", p)
+print("update ok")
