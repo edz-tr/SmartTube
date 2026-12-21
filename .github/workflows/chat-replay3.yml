@@ -157,6 +157,9 @@ jobs:
         run: |
           python3 - <<'PYEOF'
           import glob, re, os, zlib, struct
+          ACCOUNT = ["account", "profile", "avatar", "sign", "user", "person"]
+          def is_account(name):
+              return any(k in name.lower() for k in ACCOUNT)
           for p in glob.glob("**/build.gradle", recursive=True):
               s = open(p).read()
               s2 = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "edz.tr"', s)
@@ -177,8 +180,17 @@ jobs:
               <path android:fillColor="#E8E8E8" android:pathData="M32,26h46l-6,12H44v8h24l-6,12H44v8h34l-6,12H32z"/>
           </vector>
           '''
+          person = '''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24"
+              android:tint="#FFFFFF">
+              <path android:fillColor="#FFFFFF" android:pathData="M12,12c2.7,0 4.8,-2.1 4.8,-4.8S14.7,2.4 12,2.4 7.2,4.5 7.2,7.2 9.3,12 12,12zM12,14.4c-3.2,0 -9.6,1.6 -9.6,4.8v2.4h19.2v-2.4c0,-3.2 -6.4,-4.8 -9.6,-4.8z"/>
+          </vector>
+          '''
           for d in glob.glob("**/src/*/res/drawable", recursive=True):
               open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
+              open(os.path.join(d, "edz_person.xml"), "w").write(person)
               print("logo", d)
           for p in glob.glob("**/src/*/AndroidManifest.xml", recursive=True):
               s = open(p, encoding="utf-8", errors="ignore").read()
@@ -212,20 +224,25 @@ jobs:
           png_banner = make_png(640, 360)
           for p in glob.glob("**/src/*/res/**/*.png", recursive=True):
               base = os.path.basename(p).lower()
+              if is_account(base): continue
               if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]):
                   open(p, "wb").write(png_banner if "banner" in base else png_square)
                   print("png logo", p)
           for p in glob.glob("**/src/*/res/**/*.xml", recursive=True):
               if "values" in p: continue
               s = open(p, encoding="utf-8", errors="ignore").read()
-              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
+              def logo_ref(m):
+                  return m.group(0) if is_account(m.group(0)) else "@drawable/edz_logo"
+              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', logo_ref, s, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
           REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744", "#E53935", "#FF5252"]
           GREY = "#2B2B2B"
           for p in glob.glob("**/src/*/res/drawable*/*.xml", recursive=True):
               base = os.path.basename(p).lower()
-              if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
+              if is_account(base):
+                  open(p, "w", encoding="utf-8").write(person); print("oturum simgesi", p)
+              elif any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
                   open(p, "w", encoding="utf-8").write(logo); print("logo dosyasi", p)
               elif "search" in base or "orb" in base:
                   s = open(p, encoding="utf-8", errors="ignore").read()
@@ -246,7 +263,9 @@ jobs:
           for pat in ["**/*.java", "**/*.kt"]:
               for p in glob.glob(pat, recursive=True):
                   s = open(p, encoding="utf-8", errors="ignore").read()
-                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
+                  def code_ref(m):
+                      return "R.drawable.edz_person" if is_account(m.group(0)) else "R.drawable.edz_logo"
+                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person)[A-Za-z0-9_]*', code_ref, s, flags=re.I)
                   s2, c1 = re.subn(r'\.(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'.\1(0xFF2B2B2B)', s2)
                   s2, c3 = re.subn(r'(void\s+(?:setSearchAffordanceColor|setOrbColor|setSearchOrbColor)\s*\(\s*(?:@\w+\s*)?int\s+(\w+)\s*\)\s*\{)', r'\1 \2 = 0xFF2B2B2B;', s2)
                   if c1 or c3:
