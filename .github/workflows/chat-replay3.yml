@@ -247,11 +247,10 @@ jobs:
               for p in glob.glob(pat, recursive=True):
                   s = open(p, encoding="utf-8", errors="ignore").read()
                   s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
-                  # Arama butonu rengi koddan veriliyorsa siyaha yakin gri yap, buyutec beyaz kalsin
-                  s2, c1 = re.subn(r'(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'\1(0xFF2B2B2B)', s2)
-                  s2, c2 = re.subn(r'(searchAffordanceColor|orbColor|searchOrbColor)\s*=\s*[^;\n]+', r'\1 = 0xFF2B2B2B', s2)
-                  if c1 or c2:
-                      print("arama butonu gri", p, c1 + c2)
+                  s2, c1 = re.subn(r'\.(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'.\1(0xFF2B2B2B)', s2)
+                  s2, c3 = re.subn(r'(void\s+(?:setSearchAffordanceColor|setOrbColor|setSearchOrbColor)\s*\(\s*(?:@\w+\s*)?int\s+(\w+)\s*\)\s*\{)', r'\1 \2 = 0xFF2B2B2B;', s2)
+                  if c1 or c3:
+                      print("arama butonu gri", p, c1 + c3)
                   if s2 != s:
                       open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
           print("edzapp ok")
@@ -265,7 +264,6 @@ jobs:
         if: failure()
         run: |
           grep -n -B3 -A3 -E "^e: |error:|FAILED|FAILURE|AssertionError|Unresolved|Manifest merger|Attribute |Suggestion" build.log | head -n 80
-          find . -name "*manifest-merger*report*.txt" -exec echo "== {}" \; -exec grep -A5 -i "error" {} \; | head -n 80
           tail -n 20 build.log
       - uses: actions/upload-artifact@v4
         with:
