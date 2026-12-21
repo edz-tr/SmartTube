@@ -222,22 +222,41 @@ jobs:
               s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
+          REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744"]
           for p in glob.glob("**/src/*/res/drawable*/*.xml", recursive=True):
               base = os.path.basename(p).lower()
               if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
                   open(p, "w", encoding="utf-8").write(logo); print("logo dosyasi", p)
-              elif "search" in base:
+              elif "search" in base or "orb" in base:
                   s = open(p, encoding="utf-8", errors="ignore").read()
-                  s2 = re.sub(r'#[0-9A-Fa-f]{0,2}[Ff]{2}0000', '#2B2B2B', s)
-                  s2 = s2.replace("#FF0000", "#2B2B2B").replace("#F44336", "#2B2B2B").replace("#E62117", "#2B2B2B")
+                  s2 = s
+                  for r in REDS:
+                      s2 = s2.replace(r, "#FFFFFF").replace(r.lower(), "#FFFFFF")
+                  s2 = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', '#FFFFFF', s2)
                   if s2 != s:
-                      open(p, "w", encoding="utf-8").write(s2); print("arama rengi", p)
+                      open(p, "w", encoding="utf-8").write(s2); print("arama beyaz", p)
+          # Arama rengi values/colors icindeyse beyaz yap
+          for p in glob.glob("**/src/*/res/values*/*.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              def white_search(m):
+                  line = m.group(0)
+                  for r in REDS:
+                      line = line.replace(r, "#FFFFFF").replace(r.lower(), "#FFFFFF")
+                  line = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', '#FFFFFF', line)
+                  return line
+              s2 = re.sub(r'<color name="[^"]*(?:search|orb)[^"]*"[^>]*>[^<]*</color>', white_search, s, flags=re.I)
+              s2 = re.sub(r'<item name="[^"]*(?:search|orb)[^"]*"[^>]*>[^<]*</item>', white_search, s2, flags=re.I)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("arama rengi beyaz", p)
           for pat in ["**/*.java", "**/*.kt"]:
               for p in glob.glob(pat, recursive=True):
                   s = open(p, encoding="utf-8", errors="ignore").read()
                   s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
+                  if "search" in os.path.basename(p).lower() or "orb" in os.path.basename(p).lower():
+                      for r in ["0xFFFF0000", "0xFFF44336", "0xFFE62117", "Color.RED"]:
+                          s2 = s2.replace(r, "0xFFFFFFFF" if r != "Color.RED" else "Color.WHITE")
                   if s2 != s:
-                      open(p, "w", encoding="utf-8").write(s2); print("kod logo", p)
+                      open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
           print("edzapp ok")
           PYEOF
       - name: Build APK
