@@ -1,0 +1,111 @@
+import glob, re
+# Arama yazisi on duzeltmesi
+for p in glob.glob("**/src/*/res/layout*/*.xml", recursive=True):
+    s = open(p, encoding="utf-8", errors="ignore").read()
+    if "search" not in p.lower() and "search" not in s.lower():
+        continue
+    def fix_tag(m):
+        tag = m.group(0)
+        if "android:textColor=" in tag:
+            return tag
+        if tag.endswith("/>"):
+            return tag[:-2] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD" />'
+        return tag[:-1] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD">'
+    s2 = re.sub(r'<(?:EditText|TextView|androidx\.appcompat\.widget\.AppCompatEditText|androidx\.appcompat\.widget\.AppCompatTextView)\b[^>]*>', fix_tag, s)
+    if s2 != s:
+        open(p, "w", encoding="utf-8").write(s2)
+        print("on duzeltme", p)
+# Baslik duzeltmesi
+method = '''
+    private void applyEdzHeader() {
+        try {
+            if (!(getParent() instanceof android.view.ViewGroup)) return;
+            android.view.ViewGroup parent = (android.view.ViewGroup) getParent();
+            int _wsp = getContext().getSharedPreferences("chat_replay", 0).getInt("panel_width", 300);
+            int _w = (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, _wsp, getResources().getDisplayMetrics());
+            try { android.view.ViewGroup.LayoutParams _plp = parent.getLayoutParams(); _plp.width = _w; parent.setLayoutParams(_plp); } catch (Exception ignored) {}
+            try { android.view.ViewGroup.LayoutParams _lp2 = getLayoutParams(); _lp2.width = _w; setLayoutParams(_lp2); } catch (Exception ignored) {}
+            android.view.View hdr = parent.findViewWithTag("edz_chat_header");
+            if (hdr == null) {
+                android.widget.LinearLayout bar = new android.widget.LinearLayout(getContext());
+                bar.setTag("edz_chat_header");
+                bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                bar.setPadding(pad, pad / 2, pad, pad / 2);
+                android.widget.TextView title = new android.widget.TextView(getContext());
+                title.setText("Canlı sohbet");
+                title.setTextColor(0xFFFFFFFF);
+                title.setTextSize(18);
+                title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                bar.addView(title, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                android.widget.TextView close = new android.widget.TextView(getContext());
+                close.setText("✕");
+                close.setTextColor(0xFFFFFFFF);
+                close.setTextSize(18);
+                close.setPadding(pad, 0, 0, 0);
+                close.setOnClickListener(v -> setVisibility(android.view.View.GONE));
+                bar.addView(close);
+                android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.gravity = android.view.Gravity.TOP;
+                parent.addView(bar, lp);
+                hdr = bar;
+            }
+            int alpha = getContext().getSharedPreferences("chat_replay", 0).getInt("panel_alpha", 255);
+            hdr.setBackgroundColor(alpha == 254 ? android.graphics.Color.rgb(45, 45, 45) : android.graphics.Color.argb(alpha, 0, 0, 0));
+            hdr.setVisibility(android.view.View.VISIBLE);
+            hdr.bringToFront();
+        } catch (Exception ignored) {}
+    }
+'''
+for p in glob.glob("**/LiveChatView.java", recursive=True):
+    s = open(p, encoding="utf-8").read()
+    if "applyEdzHeader" not in s:
+        s = s.replace("        alignChat();\n", "        applyEdzHeader();\n        alignChat();\n", 1)
+        idx = s.rstrip().rfind("}")
+        s = s[:idx] + method + s[idx:]
+        open(p, "w", encoding="utf-8").write(s)
+        print("baslik duzeltildi", p)
+print("update ok")
+
+# Normal mesajda renk sifirlama
+style = (
+ ' try { String _t=String.valueOf(TV.getText()); int _d=(int)(8*TV.getResources().getDisplayMetrics().density);'
+ ' boolean _paid=_t.contains("💰")||_t.contains("🎁")||_t.contains("🎉");'
+ ' if(_paid){ android.graphics.drawable.GradientDrawable _g=new android.graphics.drawable.GradientDrawable(); _g.setCornerRadius(_d*1.5f);'
+ ' java.util.regex.Matcher _m=java.util.regex.Pattern.compile("[0-9][0-9.,]*").matcher(_t); double _n=0; if(_m.find()){ try{_n=Double.parseDouble(_m.group().replace(".","").replace(",","."));}catch(Exception _e3){} }'
+ ' _g.setColor(_t.contains("🎁")||_t.contains("🎉")?0xFF0F9D58:_n>=1000?0xFFE62117:_n>=500?0xFFC2185B:_n>=200?0xFFE65100:_n>=100?0xFFF9A825:_n>=50?0xFF00BFA5:_n>=20?0xFF00B0FF:0xFF1565C0);'
+ ' TV.setBackground(_g); TV.setTextColor(_n>=100&&_n<200?0xFF000000:0xFFFFFFFF); TV.setPadding(_d*2,_d,_d*2,_d); }'
+ ' else { TV.setBackgroundColor(android.graphics.Color.TRANSPARENT); TV.setTextColor(0xFFFFFFFF); TV.setPadding(_d*2,_d/2,_d*2,_d/2); }'
+ ' } catch(Exception _e) {} /*edz_yt_style edz_paid_fix*/'
+)
+for p in glob.glob("**/*.java", recursive=True):
+    low = p.lower()
+    if "chat" not in low and "message" not in low:
+        continue
+    s = open(p, encoding="utf-8", errors="ignore").read()
+    if ".setText(" not in s or "edz_yt_style" in s:
+        continue
+    def repl(m):
+        return m.group(0) + style.replace("TV", m.group(1))
+    s2, c = re.subn(r"([A-Za-z0-9_.]+)\.setText\(([^;]*?(?:getText\(\)|getMessage\(\)|message|text)[^;]*?)\);", repl, s)
+    if c:
+        open(p, "w", encoding="utf-8").write(s2)
+        print("yorum rengi", p, c)
+print("renk duzeltme ok")
+
+# --- Surum yukselt: guncelleme gelsin ---
+import time
+_vc = int(time.time())
+for p in glob.glob("**/build.gradle*", recursive=True):
+    s = open(p, encoding="utf-8", errors="ignore").read()
+    s2 = re.sub(r"versionCode\s*=?\s*\d+", "versionCode " + str(_vc), s)
+    s2 = re.sub(r'versionName\s*=?\s*"[^"]*"', 'versionName "edz.' + str(_vc) + '"', s2)
+    if s2 != s:
+        open(p, "w", encoding="utf-8").write(s2)
+        print("surum", p, _vc)
+for p in glob.glob("**/*.properties", recursive=True):
+    s = open(p, encoding="utf-8", errors="ignore").read()
+    if "version" in s.lower():
+        print("properties", p, [l for l in s.splitlines() if "version" in l.lower()][:5])
+print("surum ok", _vc)
