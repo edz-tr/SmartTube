@@ -174,7 +174,7 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#2B2B2B" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z"/>
               <path android:fillColor="#E8E8E8" android:pathData="M32,26h46l-6,12H44v8h24l-6,12H44v8h34l-6,12H32z"/>
           </vector>
           '''
@@ -203,7 +203,7 @@ jobs:
                   for x in range(w):
                       u, v = x / w, y / h
                       e = (0.30 < u < 0.42 and 0.24 < v < 0.76) or (0.30 < u < 0.72 and 0.24 < v < 0.36) or (0.30 < u < 0.64 and 0.44 < v < 0.56) or (0.30 < u < 0.72 and 0.64 < v < 0.76)
-                      raw += bytes((232, 232, 232, 255)) if e else bytes((43, 43, 43, 255))
+                      raw += bytes((232, 232, 232, 255)) if e else bytes((0, 0, 0, 255))
               def chunk(t, d):
                   c = struct.pack(">I", len(d)) + t + d
                   return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
@@ -235,7 +235,6 @@ jobs:
                   s2 = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', '#FFFFFF', s2)
                   if s2 != s:
                       open(p, "w", encoding="utf-8").write(s2); print("arama beyaz", p)
-          # Arama rengi values/colors icindeyse beyaz yap
           for p in glob.glob("**/src/*/res/values*/*.xml", recursive=True):
               s = open(p, encoding="utf-8", errors="ignore").read()
               def white_search(m):
