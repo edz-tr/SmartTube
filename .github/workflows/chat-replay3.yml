@@ -156,7 +156,7 @@ jobs:
       - name: Edzapp personalization
         run: |
           python3 - <<'PYEOF'
-          import glob, re, os
+          import glob, re, os, zlib, struct
           for p in glob.glob("**/build.gradle", recursive=True):
               s = open(p).read()
               s2 = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "edz.tr"', s)
@@ -177,33 +177,56 @@ jobs:
               <path android:fillColor="#E8E8E8" android:pathData="M32,26h46l-6,12H44v8h24l-6,12H44v8h34l-6,12H32z"/>
           </vector>
           '''
-          for d in glob.glob("**/src/main/res/drawable", recursive=True):
+          for d in glob.glob("**/src/*/res/drawable", recursive=True):
               open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
               print("logo", d)
-          for p in glob.glob("smarttubetv/src/main/AndroidManifest.xml"):
-              s = open(p, encoding="utf-8").read()
+          # Butun manifestler (main + ststable vb.)
+          for p in glob.glob("**/src/*/AndroidManifest.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "android:icon" not in s and "android:banner" not in s: continue
               if "xmlns:tools" not in s:
                   s = s.replace("<manifest", '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
               s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
               s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
               s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
-              if "tools:replace" not in s:
+              if "tools:replace" not in s and "<application" in s:
                   s = s.replace("<application", '<application tools:replace="android:icon,android:roundIcon,android:banner"', 1)
               open(p, "w", encoding="utf-8").write(s); print("manifest", p)
           for p in glob.glob("**/google-services.json", recursive=True):
               s = open(p, encoding="utf-8").read()
               s2 = re.sub(r'"package_name"\s*:\s*"[^"]+"', '"package_name": "edz.tr"', s)
               open(p, "w", encoding="utf-8").write(s2); print("google paketi", p)
-          # Ic logo: adi logo/banner/launcher/splash/badge/brand/smart/tube gecen her seyi E yap
-          for p in glob.glob("**/src/main/res/**/*.xml", recursive=True):
+          # E resmi uret (PNG)
+          def make_png(w, h):
+              raw = b""
+              for y in range(h):
+                  raw += b"\x00"
+                  for x in range(w):
+                      u, v = x / w, y / h
+                      e = (0.30 < u < 0.42 and 0.24 < v < 0.76) or (0.30 < u < 0.72 and 0.24 < v < 0.36) or (0.30 < u < 0.64 and 0.44 < v < 0.56) or (0.30 < u < 0.72 and 0.64 < v < 0.76)
+                      raw += bytes((232, 232, 232, 255)) if e else bytes((43, 43, 43, 255))
+              def chunk(t, d):
+                  c = struct.pack(">I", len(d)) + t + d
+                  return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          png_square = make_png(512, 512)
+          png_banner = make_png(640, 360)
+          # Logo resmi olan butun PNG'lerin ustune E yaz (ststable dahil)
+          for p in glob.glob("**/src/*/res/**/*.png", recursive=True):
+              base = os.path.basename(p).lower()
+              if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]):
+                  open(p, "wb").write(png_banner if "banner" in base else png_square)
+                  print("png logo", p)
+          for p in glob.glob("**/src/*/res/**/*.xml", recursive=True):
               if "values" in p: continue
               s = open(p, encoding="utf-8", errors="ignore").read()
-              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
+              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
-          for p in glob.glob("**/src/main/res/drawable*/*.xml", recursive=True):
+          for p in glob.glob("**/src/*/res/drawable*/*.xml", recursive=True):
               base = os.path.basename(p).lower()
-              if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon"]) and "edz_logo" not in base:
+              if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
                   open(p, "w", encoding="utf-8").write(logo); print("logo dosyasi", p)
               elif "search" in base:
                   s = open(p, encoding="utf-8", errors="ignore").read()
@@ -211,11 +234,10 @@ jobs:
                   s2 = s2.replace("#FF0000", "#2B2B2B").replace("#F44336", "#2B2B2B").replace("#E62117", "#2B2B2B")
                   if s2 != s:
                       open(p, "w", encoding="utf-8").write(s2); print("arama rengi", p)
-          # Kod icinden cagrilan logo (sag ustteki S)
           for pat in ["**/*.java", "**/*.kt"]:
               for p in glob.glob(pat, recursive=True):
                   s = open(p, encoding="utf-8", errors="ignore").read()
-                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
+                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
                   if s2 != s:
                       open(p, "w", encoding="utf-8").write(s2); print("kod logo", p)
           for p in glob.glob("**/res/values*/colors.xml", recursive=True):
