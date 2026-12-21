@@ -157,7 +157,7 @@ jobs:
         run: |
           python3 - <<'PYEOF'
           import glob, re, os, zlib, struct
-          ACCOUNT = ["account", "profile", "avatar", "sign", "user", "person"]
+          ACCOUNT = ["account", "profile", "avatar", "sign", "user", "person", "anonymous", "guest"]
           def is_account(name):
               return any(k in name.lower() for k in ACCOUNT)
           for p in glob.glob("**/build.gradle", recursive=True):
@@ -183,8 +183,7 @@ jobs:
           person = '''<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="24dp" android:height="24dp"
-              android:viewportWidth="24" android:viewportHeight="24"
-              android:tint="#FFFFFF">
+              android:viewportWidth="24" android:viewportHeight="24">
               <path android:fillColor="#FFFFFF" android:pathData="M12,12c2.7,0 4.8,-2.1 4.8,-4.8S14.7,2.4 12,2.4 7.2,4.5 7.2,7.2 9.3,12 12,12zM12,14.4c-3.2,0 -9.6,1.6 -9.6,4.8v2.4h19.2v-2.4c0,-3.2 -6.4,-4.8 -9.6,-4.8z"/>
           </vector>
           '''
@@ -207,6 +206,9 @@ jobs:
               s = open(p, encoding="utf-8").read()
               s2 = re.sub(r'"package_name"\s*:\s*"[^"]+"', '"package_name": "edz.tr"', s)
               open(p, "w", encoding="utf-8").write(s2); print("google paketi", p)
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
           def make_png(w, h):
               raw = b""
               for y in range(h):
@@ -215,16 +217,26 @@ jobs:
                       u, v = x / w, y / h
                       e = (0.30 < u < 0.42 and 0.24 < v < 0.76) or (0.30 < u < 0.72 and 0.24 < v < 0.36) or (0.30 < u < 0.64 and 0.44 < v < 0.56) or (0.30 < u < 0.72 and 0.64 < v < 0.76)
                       raw += bytes((232, 232, 232, 255)) if e else bytes((0, 0, 0, 255))
-              def chunk(t, d):
-                  c = struct.pack(">I", len(d)) + t + d
-                  return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          def make_person_png(w=256, h=256):
+              raw = b""
+              for y in range(h):
+                  raw += b"\x00"
+                  for x in range(w):
+                      u, v = x / w, y / h
+                      head = (u - 0.5) ** 2 + (v - 0.34) ** 2 < 0.17 ** 2
+                      body = ((u - 0.5) / 0.34) ** 2 + ((v - 0.92) / 0.34) ** 2 < 1 and v > 0.58
+                      raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
               return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
                       + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
           png_square = make_png(512, 512)
           png_banner = make_png(640, 360)
+          png_person = make_person_png()
           for p in glob.glob("**/src/*/res/**/*.png", recursive=True):
               base = os.path.basename(p).lower()
-              if is_account(base): continue
+              if is_account(base):
+                  open(p, "wb").write(png_person); print("oturum png", p); continue
               if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]):
                   open(p, "wb").write(png_banner if "banner" in base else png_square)
                   print("png logo", p)
@@ -232,8 +244,8 @@ jobs:
               if "values" in p: continue
               s = open(p, encoding="utf-8", errors="ignore").read()
               def logo_ref(m):
-                  return m.group(0) if is_account(m.group(0)) else "@drawable/edz_logo"
-              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', logo_ref, s, flags=re.I)
+                  return "@drawable/edz_person" if is_account(m.group(0)) else "@drawable/edz_logo"
+              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person|anonymous|guest)[A-Za-z0-9_]*', logo_ref, s, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
           REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744", "#E53935", "#FF5252"]
@@ -265,7 +277,7 @@ jobs:
                   s = open(p, encoding="utf-8", errors="ignore").read()
                   def code_ref(m):
                       return "R.drawable.edz_person" if is_account(m.group(0)) else "R.drawable.edz_logo"
-                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person)[A-Za-z0-9_]*', code_ref, s, flags=re.I)
+                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person|anonymous|guest)[A-Za-z0-9_]*', code_ref, s, flags=re.I)
                   s2, c1 = re.subn(r'\.(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'.\1(0xFF2B2B2B)', s2)
                   s2, c3 = re.subn(r'(void\s+(?:setSearchAffordanceColor|setOrbColor|setSearchOrbColor)\s*\(\s*(?:@\w+\s*)?int\s+(\w+)\s*\)\s*\{)', r'\1 \2 = 0xFF2B2B2B;', s2)
                   if c1 or c3:
