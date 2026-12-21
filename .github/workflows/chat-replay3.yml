@@ -311,6 +311,38 @@ jobs:
               s2 = s.replace("R.drawable.edz_person", "R.drawable.browse_title_account")
               open(p, "w", encoding="utf-8").write(s2); print("pngye cevrildi", p, s != s2)
           PYEOF
+      - name: Sign in icon size and color fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, zlib, struct, re, os
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          def person_png(size):
+              raw = b""
+              for y in range(size):
+                  raw += b"\x00"
+                  for x in range(size):
+                      u, v = x / size, y / size
+                      head = (u - 0.5) ** 2 + (v - 0.38) ** 2 < 0.13 ** 2
+                      body = ((u - 0.5) / 0.26) ** 2 + ((v - 0.88) / 0.26) ** 2 < 1 and v > 0.58
+                      raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          sizes = {"mdpi": 32, "hdpi": 48, "xhdpi": 64, "xxhdpi": 96, "xxxhdpi": 128}
+          for p in glob.glob("**/browse_title_account.png", recursive=True):
+              size = 48
+              for k, v in sizes.items():
+                  if k in p: size = v
+              open(p, "wb").write(person_png(size)); print("kucuk beyaz kisi", p, size)
+          extra = (' try { mAccountView.getClass().getMethod("setOrbColor", int.class).invoke(mAccountView, 0xFF2B2B2B); } catch (Exception e) {}'
+                   ' try { mAccountView.getClass().getMethod("setOrbIconColor", int.class).invoke(mAccountView, 0xFFFFFFFF); } catch (Exception e) {}'
+                   ' try { mAccountView.getClass().getMethod("setIconColor", int.class).invoke(mAccountView, 0xFFFFFFFF); } catch (Exception e) {}')
+          for p in glob.glob("**/NavigateTitleView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2, c = re.subn(r"(mAccountView\.setOrbIcon\([^;]*\);)", r"\1" + extra, s)
+              open(p, "w", encoding="utf-8").write(s2); print("orb rengi", p, c)
+          PYEOF
       - name: Build APK
         run: |
           chmod +x gradlew
