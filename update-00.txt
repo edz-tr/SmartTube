@@ -1,0 +1,7 @@
+import glob, sys
+for p in glob.glob("**/LiveChatItems.kt", recursive=True):
+    lines = open(p, encoding="utf-8").read().splitlines()
+    for i, l in enumerate(lines):
+        if any(k in l for k in ["author", "Badge", "RendererItem", "data class"]):
+            print(i + 1, l)
+sys.exit(1)
