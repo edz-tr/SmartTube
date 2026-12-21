@@ -240,7 +240,7 @@ jobs:
               def grey_search(m):
                   return re.sub(r'>[^<]*<', '>' + GREY + '<', m.group(0))
               s2 = re.sub(r'<color name="[^"]*(?:search|orb|affordance)[^"]*"[^>]*>[^<]*</color>', grey_search, s, flags=re.I)
-              s2 = re.sub(r'<item name="[^"]*(?:search|orb|affordance)[^"]*"[^>]*>[^<]*</item>', grey_search, s2, flags=re.I)
+              s2 = re.sub(r'<item name="[^"]*(?:search|orb|affordance)[^"]*[Cc]olor[^"]*"[^>]*>[^<]*</item>', grey_search, s2, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("arama rengi gri", p)
           for pat in ["**/*.java", "**/*.kt"]:
