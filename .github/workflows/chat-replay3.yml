@@ -141,7 +141,6 @@ jobs:
            "        alignChat();\n        applySideWindow(true);\n\n        setVisibility(View.VISIBLE);\n")
           edit(p,"    private void alignChat() {",
            "    private void applySideWindow(boolean open) {\n        View parent = (View) getParent();\n        if (parent == null || !(parent.getParent() instanceof ViewGroup)) return;\n        ViewGroup root = (ViewGroup) parent.getParent();\n        View oldAmbient = root.findViewWithTag(\"ambient_bg\");\n        if (oldAmbient != null) oldAmbient.setVisibility(View.GONE);\n        android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n        int widthSp = prefs.getInt(\"panel_width\", 300);\n        int alpha = prefs.getInt(\"panel_alpha\", 255);\n        int width = open ? (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, widthSp, getResources().getDisplayMetrics()) : 0;\n        int marginWidth = (open && alpha >= 200) ? width : 0;\n        FrameLayout.LayoutParams wrapperLp = (FrameLayout.LayoutParams) parent.getLayoutParams();\n        if (open) wrapperLp.width = width;\n        parent.setLayoutParams(wrapperLp);\n        if (open && getLayoutParams() != null) {\n            android.view.ViewGroup.LayoutParams lp2 = getLayoutParams();\n            lp2.width = width;\n            setLayoutParams(lp2);\n        }\n        int bgColor = !open ? android.graphics.Color.TRANSPARENT : alpha == 254 ? android.graphics.Color.rgb(45, 45, 45) : android.graphics.Color.argb(alpha, 0, 0, 0);\n        java.util.ArrayList<View> stack = new java.util.ArrayList<>();\n        stack.add(parent);\n        stack.add(this);\n        while (!stack.isEmpty()) {\n            View v = stack.remove(stack.size() - 1);\n            boolean isSuper = v instanceof android.widget.TextView && String.valueOf(((android.widget.TextView) v).getText()).matches(\".*(💰|🎁|🎉).*\");\n            if (!isSuper) v.setBackgroundColor(bgColor);\n            if (v instanceof android.widget.AbsListView) {\n                ((android.widget.AbsListView) v).setCacheColorHint(android.graphics.Color.TRANSPARENT);\n                ((android.widget.AbsListView) v).invalidateViews();\n            }\n            if (v instanceof ViewGroup) {\n                ViewGroup vg = (ViewGroup) v;\n                for (int i = 0; i < vg.getChildCount(); i++) stack.add(vg.getChildAt(i));\n            }\n        }\n        boolean left = PlayerTweaksData.instance(getContext()).isChatPlacedLeft();\n        String[] names = {\"leanback_subtitles\", \"playback_controls_dock\", \"playback_fragment_background\"};\n        for (String name : names) {\n            int id = getResources().getIdentifier(name, \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && v.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();\n                lp.leftMargin = left ? marginWidth : 0;\n                lp.rightMargin = left ? 0 : marginWidth;\n                v.setLayoutParams(lp);\n            }\n        }\n        root.post(() -> {\n            int id = getResources().getIdentifier(\"surface_root\", \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && root.getWidth() > 0) {\n                float scale = marginWidth > 0 ? (root.getWidth() - marginWidth) / (float) root.getWidth() : 1f;\n                v.setPivotX(left ? v.getWidth() : 0);\n                v.setPivotY(v.getHeight() / 2f);\n                v.setScaleX(scale);\n                v.setScaleY(scale);\n            }\n        });\n    }\n\n    private void alignChat() {")
-          # Renk yamasi SADECE sohbet dosyalarinda (menu kasmasin)
           for p in glob.glob("**/*[Cc]hat*.java",recursive=True):
               s=open(p).read()
               if "getText()" in s and ".setText(" in s:
@@ -222,7 +221,8 @@ jobs:
               s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', '@drawable/edz_logo', s, flags=re.I)
               if s2 != s:
                   open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
-          REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744"]
+          REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744", "#E53935", "#FF5252"]
+          GREY = "#2B2B2B"
           for p in glob.glob("**/src/*/res/drawable*/*.xml", recursive=True):
               base = os.path.basename(p).lower()
               if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
@@ -231,29 +231,27 @@ jobs:
                   s = open(p, encoding="utf-8", errors="ignore").read()
                   s2 = s
                   for r in REDS:
-                      s2 = s2.replace(r, "#FFFFFF").replace(r.lower(), "#FFFFFF")
-                  s2 = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', '#FFFFFF', s2)
+                      s2 = s2.replace(r, GREY).replace(r.lower(), GREY)
+                  s2 = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', GREY, s2)
                   if s2 != s:
-                      open(p, "w", encoding="utf-8").write(s2); print("arama beyaz", p)
+                      open(p, "w", encoding="utf-8").write(s2); print("arama gri", p)
           for p in glob.glob("**/src/*/res/values*/*.xml", recursive=True):
               s = open(p, encoding="utf-8", errors="ignore").read()
-              def white_search(m):
-                  line = m.group(0)
-                  for r in REDS:
-                      line = line.replace(r, "#FFFFFF").replace(r.lower(), "#FFFFFF")
-                  line = re.sub(r'#(?:[Ff]{2})?[Ff]{2}0000', '#FFFFFF', line)
-                  return line
-              s2 = re.sub(r'<color name="[^"]*(?:search|orb)[^"]*"[^>]*>[^<]*</color>', white_search, s, flags=re.I)
-              s2 = re.sub(r'<item name="[^"]*(?:search|orb)[^"]*"[^>]*>[^<]*</item>', white_search, s2, flags=re.I)
+              def grey_search(m):
+                  return re.sub(r'>[^<]*<', '>' + GREY + '<', m.group(0))
+              s2 = re.sub(r'<color name="[^"]*(?:search|orb|affordance)[^"]*"[^>]*>[^<]*</color>', grey_search, s, flags=re.I)
+              s2 = re.sub(r'<item name="[^"]*(?:search|orb|affordance)[^"]*"[^>]*>[^<]*</item>', grey_search, s2, flags=re.I)
               if s2 != s:
-                  open(p, "w", encoding="utf-8").write(s2); print("arama rengi beyaz", p)
+                  open(p, "w", encoding="utf-8").write(s2); print("arama rengi gri", p)
           for pat in ["**/*.java", "**/*.kt"]:
               for p in glob.glob(pat, recursive=True):
                   s = open(p, encoding="utf-8", errors="ignore").read()
                   s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner)[A-Za-z0-9_]*', 'R.drawable.edz_logo', s, flags=re.I)
-                  if "search" in os.path.basename(p).lower() or "orb" in os.path.basename(p).lower():
-                      for r in ["0xFFFF0000", "0xFFF44336", "0xFFE62117", "Color.RED"]:
-                          s2 = s2.replace(r, "0xFFFFFFFF" if r != "Color.RED" else "Color.WHITE")
+                  # Arama butonu rengi koddan veriliyorsa siyaha yakin gri yap, buyutec beyaz kalsin
+                  s2, c1 = re.subn(r'(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'\1(0xFF2B2B2B)', s2)
+                  s2, c2 = re.subn(r'(searchAffordanceColor|orbColor|searchOrbColor)\s*=\s*[^;\n]+', r'\1 = 0xFF2B2B2B', s2)
+                  if c1 or c2:
+                      print("arama butonu gri", p, c1 + c2)
                   if s2 != s:
                       open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
           print("edzapp ok")
