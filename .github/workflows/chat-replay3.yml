@@ -286,14 +286,31 @@ jobs:
                       open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
           print("edzapp ok")
           PYEOF
-      - name: Icon diagnostic
+      - name: Sign in icon png fix
         run: |
-          echo "=== DRAWABLE DOSYALARI ==="
-          find . -path "*res/drawable*" -type f | grep -iE "account|profile|avatar|sign|user|person|anonymous|guest|orb|search|header|title" | head -n 60
-          echo "=== KODDA HESAP ==="
-          grep -RInE "R\.drawable\.[A-Za-z0-9_]*(account|profile|avatar|sign|user|person|anonymous|guest|orb)" --include="*.java" --include="*.kt" . 2>/dev/null | head -n 60
-          echo "=== LAYOUT HESAP ==="
-          grep -RInE "account|profile|avatar|sign|anonymous|guest" --include="*.xml" */src/*/res/layout* 2>/dev/null | head -n 60
+          python3 - <<'PYEOF'
+          import glob, zlib, struct
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          w = h = 256
+          raw = b""
+          for y in range(h):
+              raw += b"\x00"
+              for x in range(w):
+                  u, v = x / w, y / h
+                  head = (u - 0.5) ** 2 + (v - 0.32) ** 2 < 0.19 ** 2
+                  body = ((u - 0.5) / 0.38) ** 2 + ((v - 0.95) / 0.38) ** 2 < 1 and v > 0.56
+                  raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
+          png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          for p in glob.glob("**/browse_title_account.png", recursive=True):
+              open(p, "wb").write(png); print("beyaz kisi", p)
+          for p in glob.glob("**/NavigateTitleView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2 = s.replace("R.drawable.edz_person", "R.drawable.browse_title_account")
+              open(p, "w", encoding="utf-8").write(s2); print("pngye cevrildi", p, s != s2)
+          PYEOF
       - name: Build APK
         run: |
           chmod +x gradlew
