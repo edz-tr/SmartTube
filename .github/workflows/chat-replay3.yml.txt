@@ -155,6 +155,73 @@ jobs:
           p="smarttubetv/build.gradle"; s=open(p).read(); s=re.sub(r"[^\n]*abiFilters[^\n]*\n", "", s); s=re.sub(r"include\s+'armeabi-v7a'(?:\s*,\s*'(?:arm64-v8a|x86)')+", "include 'armeabi-v7a'", s); s=s.replace("universalApk true", "universalApk false"); open(p,"w").write(s)
           print("token fix ok")
           PYEOF
+      - name: YouTube chat style
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re
+          for p in glob.glob("**/LiveChatView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              header = """
+          try {
+              android.view.View _hdr = parent.findViewWithTag("edz_chat_header");
+              if (_hdr == null) {
+                  android.widget.LinearLayout _bar = new android.widget.LinearLayout(getContext());
+                  _bar.setTag("edz_chat_header");
+                  _bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  _bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  int _pad = (int) (16 * getResources().getDisplayMetrics().density);
+                  _bar.setPadding(_pad, _pad / 2, _pad, _pad / 2);
+                  android.widget.TextView _title = new android.widget.TextView(getContext());
+                  _title.setText("Canlı sohbet");
+                  _title.setTextColor(0xFFFFFFFF);
+                  _title.setTextSize(18);
+                  _title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  _bar.addView(_title, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  android.widget.TextView _close = new android.widget.TextView(getContext());
+                  _close.setText("✕");
+                  _close.setTextColor(0xFFFFFFFF);
+                  _close.setTextSize(18);
+                  _close.setPadding(_pad, 0, 0, 0);
+                  _close.setOnClickListener(v -> setVisibility(android.view.View.GONE));
+                  _bar.addView(_close);
+                  android.widget.FrameLayout.LayoutParams _lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  _lp.gravity = android.view.Gravity.TOP;
+                  parent.addView(_bar, _lp);
+                  _hdr = _bar;
+              }
+              _hdr.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+              _hdr.setBackgroundColor(bgColor);
+              _hdr.bringToFront();
+          } catch (Exception ignored) {}
+          """
+              if "edz_chat_header" not in s:
+                  s2 = s.replace("        root.post(() -> {", header + "        root.post(() -> {", 1)
+                  assert s2 != s, "baslik yeri yok"
+                  open(p, "w", encoding="utf-8").write(s2)
+                  print("baslik eklendi", p)
+          style = (
+           ' try { String _t=String.valueOf(TV.getText()); int _d=(int)(8*TV.getResources().getDisplayMetrics().density); TV.setLineSpacing(0,1.15f);'
+           ' if(_t.contains("💰")||_t.contains("🎁")||_t.contains("🎉")){ android.graphics.drawable.GradientDrawable _g=new android.graphics.drawable.GradientDrawable(); _g.setCornerRadius(_d*1.5f); _g.setColor(_t.contains("💰")?0xFF1565C0:0xFF0F9D58);'
+           ' java.util.regex.Matcher _m=java.util.regex.Pattern.compile("[0-9][0-9.,]*").matcher(_t); double _n=0; if(_m.find()){ try{_n=Double.parseDouble(_m.group().replace(".","").replace(",","."));}catch(Exception _e3){} }'
+           ' if(_t.contains("💰")) _g.setColor(_n>=1000?0xFFE62117:_n>=500?0xFFC2185B:_n>=200?0xFFE65100:_n>=100?0xFFF9A825:_n>=50?0xFF00BFA5:_n>=20?0xFF00B0FF:0xFF1565C0);'
+           ' TV.setBackground(_g); TV.setTextColor(_n>=100&&_n<200?0xFF000000:0xFFFFFFFF); TV.setPadding(_d*2,_d,_d*2,_d);'
+           ' try{ android.view.ViewGroup.MarginLayoutParams _mlp=(android.view.ViewGroup.MarginLayoutParams)TV.getLayoutParams(); _mlp.setMargins(_d,_d/2,_d,_d/2); TV.setLayoutParams(_mlp); }catch(Exception _e4){} }'
+           ' else if(_t.contains(": ")){ int _i=_t.indexOf(": "); android.text.SpannableString _sp=new android.text.SpannableString(_t);'
+           ' _sp.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),0,_i,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);'
+           ' _sp.setSpan(new android.text.style.ForegroundColorSpan(0xFFAAAAAA),0,_i,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);'
+           ' TV.setText(_sp); TV.setTextColor(0xFFFFFFFF); TV.setPadding(_d*2,_d/2,_d*2,_d/2); } } catch(Exception _e) {} /*edz_yt_style*/'
+          )
+          for p in glob.glob("**/*[Cc]hat*.java", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "getText()" in s and ".setText(" in s and "edz_yt_style" not in s:
+                  def repl(m):
+                      return m.group(0) + style.replace("TV", m.group(1))
+                  s2, c = re.subn(r"([A-Za-z0-9_.]+)\.setText\(([^;]*?getText\(\)[^;]*?)\);", repl, s)
+                  if c:
+                      open(p, "w", encoding="utf-8").write(s2)
+                      print("yt bicimi", p, c)
+          print("youtube sohbet ok")
+          PYEOF
       - name: Edzapp personalization
         run: |
           python3 - <<'PYEOF'
