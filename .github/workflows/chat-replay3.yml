@@ -286,6 +286,14 @@ jobs:
                       open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
           print("edzapp ok")
           PYEOF
+      - name: Icon diagnostic
+        run: |
+          echo "=== DRAWABLE DOSYALARI ==="
+          find . -path "*res/drawable*" -type f | grep -iE "account|profile|avatar|sign|user|person|anonymous|guest|orb|search|header|title" | head -n 60
+          echo "=== KODDA HESAP ==="
+          grep -RInE "R\.drawable\.[A-Za-z0-9_]*(account|profile|avatar|sign|user|person|anonymous|guest|orb)" --include="*.java" --include="*.kt" . 2>/dev/null | head -n 60
+          echo "=== LAYOUT HESAP ==="
+          grep -RInE "account|profile|avatar|sign|anonymous|guest" --include="*.xml" */src/*/res/layout* 2>/dev/null | head -n 60
       - name: Build APK
         run: |
           chmod +x gradlew
