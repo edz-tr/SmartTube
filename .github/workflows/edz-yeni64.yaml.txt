@@ -1,0 +1,723 @@
+name: Build Edzapp APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+      - name: Clean workflow folder
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git rm -f --ignore-unmatch ".github/workflows/*.txt" ".github/workflows/* (1)*" || true
+          if ! git diff --cached --quiet; then git commit -m "Clean workflow folder"; git push; fi
+      - name: Token fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re
+          def find(n):
+              h=glob.glob("**/"+n,recursive=True); print(n,h); assert h,n; return h[0]
+          def edit(p,o,n):
+              s=open(p).read(); assert o in s,p; open(p,"w").write(s.replace(o,n,1))
+          def rx(p,pat,n):
+              s=open(p).read(); s2,c=re.subn(pat,n,s,count=1,flags=re.S); assert c,p; open(p,"w").write(s2)
+          edit(find("WatchNextItems.kt"),
+           "    val timedContinuationData: LiveChatContinuationData? // live chats\n",
+           "    val timedContinuationData: LiveChatContinuationData?, // live chats\n    val playerSeekContinuationData: LiveChatContinuationData?,\n    val liveChatReplayContinuationData: LiveChatContinuationData?\n")
+          for p in glob.glob("**/*.kt",recursive=True):
+              s=open(p).read()
+              if "invalidationContinuationData" in s and "val liveChatReplayContinuationData" not in s and "LiveChatItems" not in p and "WatchNext" in p:
+                  s2,c=re.subn(r"(val invalidationContinuationData:\s*[A-Za-z0-9_.]+\?)(\s*,)?",
+                   r"\1,\n    val liveChatReplayContinuationData: LiveChatContinuationData?,\n    val playerSeekContinuationData: LiveChatContinuationData?\2",s)
+                  print("alan eklendi",p,c); open(p,"w").write(s2)
+          edit(find("WatchNextResult.kt"),
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?\n    ) {",
+           "        val singleColumnWatchNextResults: SingleColumnWatchNextResults?,\n        val twoColumnWatchNextResults: TwoColumnWatchNextResults?\n    ) {\n        data class TwoColumnWatchNextResults(\n            val conversationBar: SingleColumnWatchNextResults.ConversationBar?\n        )\n")
+          edit(find("WatchNextHelper.kt"),
+           "internal fun WatchNextResult.getLiveChatToken() =\n    getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations?.getOrNull(0)?.reloadContinuationData?.continuation\n",
+           "internal fun WatchNextResult.getLiveChatToken(): String? {\n    val cs = getWatchNextResults()?.conversationBar?.liveChatRenderer?.continuations\n        ?: contents?.twoColumnWatchNextResults?.conversationBar?.liveChatRenderer?.continuations\n    val token = cs?.firstNotNullOfOrNull {\n        it?.playerSeekContinuationData?.continuation ?: it?.reloadContinuationData?.continuation\n            ?: it?.timedContinuationData?.continuation ?: it?.invalidationContinuationData?.continuation\n    }\n    if (token != null) return token\n    return engagementPanels?.firstNotNullOfOrNull { panel ->\n        panel?.engagementPanelSectionListRenderer?.content?.liveChatRenderer?.continuations?.firstNotNullOfOrNull { c ->\n            c?.playerSeekContinuationData?.continuation ?: c?.liveChatReplayContinuationData?.continuation ?: c?.reloadContinuationData?.continuation ?: c?.timedContinuationData?.continuation ?: c?.invalidationContinuationData?.continuation\n        }\n    }\n}\n")
+          edit(find("MediaItemMetadata.java"),
+           "    long getDurationMs();\n",
+           "    long getDurationMs();\n    default boolean isLiveChatReplay() { return false; }\n")
+          rx(find("MediaItemMetadataImpl.kt"),
+           r"private val liveChatKeyItem by lazy \{\s*watchNextResult\.getLiveChatToken\(\)\s*\}",
+           "var liveChatKeyOverride: String? = null\n    override fun isLiveChatReplay() = liveChatKeyOverride != null\n    private val liveChatKeyItem get() = liveChatKeyOverride ?: watchNextResult.getLiveChatToken()")
+          p=find("WatchNextService.kt")
+          edit(p,"import com.liskovsoft.youtubeapi.app.AppService\n",
+           "import com.liskovsoft.youtubeapi.app.AppService\nimport com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.next.v2.gen.getLiveChatToken\n")
+          edit(p,"        return MediaItemMetadataImpl(watchNext).apply {\n",
+           "        return MediaItemMetadataImpl(watchNext).apply {\n            if (videoId != null) {\n                for (client in AppClient.values()) {\n                    try {\n                        liveChatKeyOverride = getWatchNext(WatchNextApiHelper.getWatchNextQuery(client, videoId, null, 0, null))?.getLiveChatToken()\n                    } catch (e: Exception) {}\n                    if (liveChatKeyOverride != null) break\n                }\n                if (liveChatKeyOverride == null) {\n                    try {\n                        val conn = java.net.URL(\"https://www.youtube.com/youtubei/v1/next?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8\").openConnection() as java.net.HttpURLConnection\n                        conn.requestMethod = \"POST\"; conn.doOutput = true\n                        conn.setRequestProperty(\"Content-Type\", \"application/json\")\n                        val body = \"{\\\"context\\\":{\\\"client\\\":{\\\"clientName\\\":\\\"WEB\\\",\\\"clientVersion\\\":\\\"2.20240101.00.00\\\"}},\\\"videoId\\\":\\\"\" + videoId + \"\\\"}\"\n                        conn.outputStream.use { it.write(body.toByteArray()) }\n                        val text = conn.inputStream.bufferedReader().readText()\n                        val m = Regex(\"\\\"(?:liveChatReplayContinuationData|playerSeekContinuationData)\\\":\\\\{\\\"continuation\\\":\\\"([^\\\"]+)\\\"\").find(text)\n                        liveChatKeyOverride = m?.groupValues?.get(1)\n                    } catch (e: Exception) {}\n                }\n            }\n")
+          edit(find("LiveChatApi.kt"),
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n",
+           "    fun getLiveChat(@Body chatQuery: String?): Call<LiveChatResult?>\n\n    @Headers(\"Content-Type: application/json\")\n    @POST(\"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay\")\n    fun getLiveChatReplay(@Body chatQuery: String?): Call<LiveChatResult?>\n")
+          edit(find("LiveChatApiParams.kt"),
+           "import com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n",
+           "import com.liskovsoft.youtubeapi.common.helpers.AppClient\nimport com.liskovsoft.youtubeapi.common.helpers.PostDataHelper\n")
+          edit(find("LiveChatApiParams.kt"),
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n",
+           "        return PostDataHelper.createQueryTV(chatData)\n    }\n\n    fun getLiveChatReplayQuery(chatKey: String, offsetMs: Long): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\",\\\"currentPlayerState\\\":{\\\"playerOffsetMs\\\":\\\"%d\\\"}\", chatKey, offsetMs)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n\n    fun getLiveChatReplayQueryNoOffset(chatKey: String): String {\n        val chatData = String.format(\"\\\"continuation\\\":\\\"%s\\\"\", chatKey)\n        return PostDataHelper.createQuery(AppClient.WEB, chatData)\n    }\n")
+          p=find("LiveChatHelper.kt")
+          s=open(p).read()
+          s=s.replace("?.let { it.timedContinuationData ?: it.invalidationContinuationData }",
+           "?.let { it.liveChatReplayContinuationData ?: it.timedContinuationData ?: it.invalidationContinuationData }")
+          open(p,"w").write(s)
+          p=find("LiveChatItems.kt")
+          edit(p,"    val addChatItemAction: AddChatItemAction?\n",
+           "    val addChatItemAction: AddChatItemAction?,\n    val replayChatItemAction: ReplayChatItemAction?,\n")
+          edit(p,"internal data class AddChatItemAction(",
+           "internal data class ReplayChatItemAction(\n    val actions: List<LiveChatAction?>?,\n    val videoOffsetTimeMsec: String?\n)\n\ninternal data class AddChatItemAction(")
+          s=open(p).read()
+          m=re.search(r"^([ ]*)val liveChatTextMessageRenderer:\s*([A-Za-z0-9_.]+\??)(,?)[ ]*$",s,re.M)
+          assert m,"item renderer satiri yok"
+          indent,typ,comma=m.group(1),m.group(2),m.group(3)
+          extra=""
+          for name in []:
+              extra+=indent+"val "+name+": "+typ+" = null,\n"
+          s=s[:m.start()]+indent+"val liveChatTextMessageRenderer: "+typ+",\n"+extra.rstrip(",\n")+(comma if comma else "")+"\n"+s[m.end():].lstrip("\n")
+          out=[]; last=0
+          for m in re.finditer(r"^([ ]*)val authorName:\s*([A-Za-z0-9_.]+\??)(,?)[ ]*$",s,re.M):
+              indent,typ,comma=m.group(1),m.group(2),m.group(3)
+              classes=re.findall(r"data class (\w+)\s*\(",s[:m.start()])
+              rtyp=(classes[-1]+"?") if classes else typ
+              print("renderer tipi",rtyp)
+              extra=""
+              for name in ["purchaseAmountText","headerPrimaryText","headerSubtext","primaryText","tooltip"]:
+                  extra+=indent+"val "+name+": "+typ+" = null,\n"
+              for name in ["headerBackgroundColor","bodyBackgroundColor","authorNameTextColor","bodyTextColor"]:
+                  extra+=indent+"val "+name+": Long? = null,\n"
+              extra+=indent+"val header: "+rtyp+" = null,\n"
+              extra+=indent+"val liveChatSponsorshipsHeaderRenderer: "+rtyp+" = null,\n"
+              extra+=indent+"val authorBadges: List<"+rtyp+">? = null,\n"
+              out.append(s[last:m.start()])
+              out.append(indent+"val authorName: "+typ+",\n"+extra.rstrip(",\n")+(comma if comma else "")+"\n")
+              last=m.end()
+              if last < len(s) and s[last]=="\n": last+=1
+          out.append(s[last:])
+          s="".join(out)
+          open(p,"w").write(s)
+          print("superchat alanlari eklendi")
+          p=find("LiveChatServiceInt.kt")
+          rx(p, r"continuationKey = ([^\n]*\?[^\n]*)\n", r"val nk = \1" + "\n            if (!nk.isNullOrEmpty() && (positionProvider == null || sequential)) continuationKey = nk\n")
+          edit(p,"    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {",
+           "    @Volatile var positionProvider: (() -> Long)? = null\n    @Volatile var debugText: String = \"debug yok\"\n    @Volatile var superCount: Int = 0\n    @Volatile var lastSuper: String = \"yok\"\n    private val wallShown = HashMap<String, Long>()\n    private val sessionCounter = java.util.concurrent.atomic.AtomicInteger()\n    private val seenIds = HashSet<String>()\n\n    private fun refGet(obj: Any?, name: String): Any? {\n        if (obj == null) return null\n        return try { val f = obj.javaClass.getDeclaredField(name); f.isAccessible = true; f.get(obj) } catch (e: Exception) { null }\n    }\n    private fun refSet(obj: Any?, name: String, value: Any?) {\n        if (obj == null) return\n        try { val f = obj.javaClass.getDeclaredField(name); f.isAccessible = true; f.set(obj, value) } catch (e: Exception) {}\n    }\n    private fun deepFind(obj: Any?, names: Set<String>, depth: Int = 0): Any? {\n        if (obj == null || depth > 6) return null\n        if (obj is List<*>) { for (e in obj) deepFind(e, names, depth + 1)?.let { return it }; return null }\n        if (obj is String || obj is Number) return null\n        for (f in obj.javaClass.declaredFields) {\n            try { f.isAccessible = true; val v = f.get(obj) ?: continue; if (f.name in names) return v } catch (e: Exception) {}\n        }\n        for (f in obj.javaClass.declaredFields) {\n            try { f.isAccessible = true; val v = f.get(obj) ?: continue; deepFind(v, names, depth + 1)?.let { return it } } catch (e: Exception) {}\n        }\n        return null\n    }\n    private fun findPaid(obj: Any?, depth: Int = 0): Any? {\n        if (obj == null || depth > 3) return null\n        for (f in obj.javaClass.declaredFields) {\n            try {\n                f.isAccessible = true\n                val v = f.get(obj) ?: continue\n                val n = f.name.lowercase()\n                if (n.contains(\"paid\") || n.contains(\"membership\") || n.contains(\"sponsorship\")) return v\n            } catch (e: Exception) {}\n        }\n        for (f in obj.javaClass.declaredFields) {\n            try {\n                f.isAccessible = true\n                val v = f.get(obj) ?: continue\n                if (v is String || v is Number || v is List<*>) continue\n                findPaid(v, depth + 1)?.let { return it }\n            } catch (e: Exception) {}\n        }\n        return null\n    }\n    private fun textOf(obj: Any?): String {\n        if (obj == null) return \"\"\n        if (obj is String) return obj\n        (refGet(obj, \"simpleText\") as? String)?.let { return it }\n        val runs = refGet(obj, \"runs\") as? List<*>\n        if (runs != null) return runs.joinToString(\"\") { run -> (refGet(run, \"text\") as? String) ?: \"\" }\n        return \"\"\n    }\n    private fun cleanText(t: String): String {\n        return t.replace(Regex(\":[a-zA-Z0-9_+-]+:\"), \"\").replace(Regex(\"\\\\s+\"), \" \").trim()\n    }\n    private fun photoOf(renderer: Any?): String? {\n        val thumbs = refGet(refGet(renderer, \"authorPhoto\"), \"thumbnails\") as? List<*>\n        return refGet(thumbs?.lastOrNull(), \"url\") as? String\n    }\n    private fun makeItem(act: Any): ChatItem {\n        var paid = findPaid(act)\n        val itemObj = refGet(refGet(act, \"addChatItemAction\"), \"item\")\n        var kind = \"\"\n        if (itemObj != null) {\n            for (n in listOf(\"liveChatPaidMessageRenderer\", \"liveChatPaidStickerRenderer\", \"liveChatMembershipItemRenderer\", \"liveChatSponsorshipsGiftPurchaseAnnouncementRenderer\", \"liveChatSponsorshipsGiftRedemptionAnnouncementRenderer\")) {\n                if (refGet(itemObj, n) != null) kind = n\n            }\n            if (kind.isEmpty()) paid = null\n            if (paid != null && refGet(itemObj, \"liveChatTextMessageRenderer\") == null) refSet(itemObj, \"liveChatTextMessageRenderer\", paid)\n        }\n        val base = ChatItemImpl::class.java.declaredConstructors.first { it.parameterTypes.size == 1 }.apply { isAccessible = true }.newInstance(act) as ChatItem\n        val baseMsg = cleanText(base.message?.toString() ?: \"\")\n        val badgesStr = (deepFind(act, setOf(\"authorBadges\"))?.toString() ?: \"\") + (deepFind(act, setOf(\"iconType\"))?.toString() ?: \"\") + (deepFind(act, setOf(\"tooltip\"))?.toString() ?: \"\")\n        val isMod = false && badgesStr.contains(\"MODERATOR\", true) || badgesStr.contains(\"moderat\", true)\n        if (paid == null && !baseMsg.contains(\"@\") && !isMod) return base\n        var author = base.authorName?.toString() ?: \"\"\n        if (isMod && !author.contains(\"🔧\")) author = \"🔧 \" + author\n        var msg = baseMsg\n        var photo: String? = null\n        var bg: Int? = null\n        if (paid != null) {\n            superCount++\n            author = textOf(deepFind(paid, setOf(\"authorName\"))).ifEmpty { author }\n            if (isMod && !author.contains(\"🔧\")) author = \"🔧 \" + author\n            val amount = textOf(deepFind(paid, setOf(\"purchaseAmountText\")))\n            val body = cleanText(textOf(refGet(paid, \"message\")).ifEmpty { if (kind.contains(\"Paid\")) baseMsg else \"\" })\n            val head = listOf(textOf(deepFind(paid, setOf(\"primaryText\"))), textOf(deepFind(paid, setOf(\"headerPrimaryText\"))), textOf(deepFind(paid, setOf(\"headerSubtext\")))).map { cleanText(it) }.filter { it.isNotEmpty() }.distinct().joinToString(\" \")\n            val prefix = when {\n                kind.contains(\"Gift\") -> \"🎁 \"\n                kind.contains(\"Membership\") -> \"🎉 \"\n                else -> \"💰 \"\n            }\n            msg = cleanText(prefix + listOf(amount, head, body).filter { it.isNotEmpty() }.distinct().joinToString(\" \"))\n            if (msg.trim().length <= 2) msg = prefix + \"Üyelik\"\n            lastSuper = (author + \" \" + amount + \" \" + head).take(28)\n            photo = photoOf(paid) ?: photoOf(deepFind(paid, setOf(\"header\", \"liveChatSponsorshipsHeaderRenderer\")))\n            bg = if ((amount.isEmpty() && head.isEmpty())) null else if (!kind.contains(\"Paid\")) null else ((refGet(paid, \"bodyBackgroundColor\") as? Number)?.toLong() ?: (refGet(paid, \"headerBackgroundColor\") as? Number)?.toLong())?.toInt()\n            if (bg == null && kind.contains(\"Paid\")) {\n                val num = amount.replace(Regex(\"[^0-9,.]\"), \"\").replace(\".\", \"\").replace(\",\", \".\").toDoubleOrNull() ?: 0.0\n                bg = when {\n                    num >= 1000 -> 0xFFE62117.toInt()\n                    num >= 500 -> 0xFFC2185B.toInt()\n                    num >= 200 -> 0xFFE65100.toInt()\n                    num >= 100 -> 0xFFF9A825.toInt()\n                    num >= 50 -> 0xFF00BFA5.toInt()\n                    num >= 20 -> 0xFF00B0FF.toInt()\n                    else -> 0xFF1565C0.toInt()\n                }\n            }\n        } else if (baseMsg.contains(\"@\")) {\n            msg = \"↩ \" + msg\n        }\n        val span = android.text.SpannableString(msg)\n        if (false && bg != null) {\n            span.setSpan(android.text.style.BackgroundColorSpan(bg), 0, span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n            span.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.BLACK), 0, span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n            span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n        }\n        val mention = Regex(\"@[\\\\p{L}0-9_.-]+\").find(msg)\n        if (false && false && paid == null && mention != null) {\n            span.setSpan(android.text.style.BackgroundColorSpan(0xFF00E676.toInt()), mention.range.first, mention.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n            span.setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.BLACK), mention.range.first, mention.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n            span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), mention.range.first, mention.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)\n        }\n        val uniqueId = author + \"|\" + msg + \"|\" + System.nanoTime()\n        val handler = object : java.lang.reflect.InvocationHandler {\n            override fun invoke(proxy: Any, method: java.lang.reflect.Method, args: Array<out Any>?): Any? {\n                val n = method.name.lowercase()\n                if (n == \"tostring\") return author + \": \" + msg\n                if (n == \"hashcode\") return uniqueId.hashCode()\n                if (n == \"equals\") return proxy === args?.firstOrNull()\n                if (n.contains(\"authorname\") || n == \"getauthor\") return if (method.returnType == String::class.java || method.returnType == CharSequence::class.java) author else try { method.invoke(base, *(args ?: emptyArray())) } catch (e: Exception) { null }\n                if (n.contains(\"message\") || n.contains(\"text\")) return if (method.returnType == String::class.java) msg else span\n                if (n.contains(\"id\") && method.returnType == String::class.java) return uniqueId\n                if ((n.contains(\"paid\") || n.contains(\"super\")) && method.returnType == java.lang.Boolean.TYPE) return kind.contains(\"Paid\")\n                if (n.contains(\"member\") && method.returnType == java.lang.Boolean.TYPE) return kind.contains(\"Membership\") || kind.contains(\"Gift\")\n                if ((n.contains(\"photo\") || n.contains(\"avatar\") || n.contains(\"thumbnail\")) && photo != null && method.returnType == String::class.java) return photo\n                if (n.contains(\"time\") && method.returnType == java.lang.Long.TYPE) return System.currentTimeMillis()\n                return try { method.invoke(base, *(args ?: emptyArray())) } catch (e: Exception) {\n                    when (method.returnType) { java.lang.Boolean.TYPE -> false; java.lang.Integer.TYPE -> 0; java.lang.Long.TYPE -> 0L; String::class.java -> \"\"; else -> null }\n                }\n            }\n        }\n        return java.lang.reflect.Proxy.newProxyInstance(ChatItem::class.java.classLoader, arrayOf(ChatItem::class.java), handler) as ChatItem\n    }\n\n    fun openLiveChat(chatKey: String, onChatItem: OnChatItem) {\n        val mySession = sessionCounter.incrementAndGet()\n        superCount = 0\n        lastSuper = \"yok\"\n        synchronized(wallShown) { wallShown.clear() }")
+          edit(p,"                openLiveChatInt(chatKey, onChatItem)\n",
+           "                if (mySession != sessionCounter.get()) break\n                openLiveChatInt(chatKey, onChatItem, mySession)\n                if (mySession != sessionCounter.get()) break\n")
+          edit(p,"    private fun openLiveChatInt(chatKey: String, onChatItem: OnChatItem) {",
+           "    private fun openLiveChatInt(chatKey: String, onChatItem: OnChatItem, mySession: Int) {")
+          edit(p,"        var continuationKey: String? = chatKey\n        var timeoutMs: Int?\n",
+           "        var continuationKey: String? = chatKey\n        var timeoutMs: Int?\n        var sequential = false\n        var lastPos = -1L\n        var lastTime = 0L\n        var shown = 0\n        var fetched = 0\n        var batchInfo = \"grup?\"\n        var nextOffset = -1L\n        var forcedOffset = -1L\n        var effectiveKey = chatKey\n        var allTried = false\n        var allOk = false\n        var menuInfo = \"menu?\"\n        val seen = HashSet<String>()\n        val lastShown = HashMap<String, Long>()\n        fun seeked(now: Long): Boolean {\n            val elapsed = System.currentTimeMillis() - lastTime\n            val s = lastPos >= 0 && (lastPos - now > 3000 || now - lastPos > elapsed + 8000)\n            lastPos = now; lastTime = System.currentTimeMillis()\n            return s\n        }\n        fun resetSeen() {\n            seen.clear(); lastShown.clear(); synchronized(seenIds) { seenIds.clear() }\n            synchronized(wallShown) { wallShown.clear() }\n        }\n        fun postReplay(key: String, offsetMs: Long): org.json.JSONObject? {\n            return try {\n                val url = java.net.URL(\"https://www.youtube.com/youtubei/v1/live_chat/get_live_chat_replay?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8\")\n                val conn = url.openConnection() as java.net.HttpURLConnection\n                conn.requestMethod = \"POST\"\n                conn.setRequestProperty(\"Content-Type\", \"application/json\")\n                conn.doOutput = true\n                conn.outputStream.use { it.write(LiveChatApiParams.getLiveChatReplayQuery(key, offsetMs).toByteArray()) }\n                val code = conn.responseCode\n                val text = (if (code < 400) conn.inputStream else conn.errorStream).bufferedReader().readText()\n                org.json.JSONObject(text)\n            } catch (e: Exception) { null }\n        }\n        fun fetchAllChatToken(key: String, offsetMs: Long): String? {\n            val root = postReplay(key, offsetMs) ?: return null\n            val items = root.optJSONObject(\"continuationContents\")?.optJSONObject(\"liveChatContinuation\")?.optJSONObject(\"header\")?.optJSONObject(\"liveChatHeaderRenderer\")?.optJSONObject(\"viewSelector\")?.optJSONObject(\"sortFilterSubMenuRenderer\")?.optJSONArray(\"subMenuItems\") ?: return null\n            var chosen: org.json.JSONObject? = null\n            val info = StringBuilder()\n            for (i in 0 until items.length()) {\n                val item = items.optJSONObject(i) ?: continue\n                val t = item.optString(\"title\")\n                info.append(i).append(\":\").append(t).append(\" \")\n                if (!t.contains(\"Popüler\") && !t.contains(\"Top\")) chosen = item\n            }\n            if (chosen == null && items.length() > 1) chosen = items.optJSONObject(1)\n            val cont = chosen?.optJSONObject(\"continuation\")\n            val seekTok = cont?.optJSONObject(\"playerSeekContinuationData\")?.optString(\"continuation\")?.ifEmpty { null }\n            val reloadTok = cont?.optJSONObject(\"reloadContinuationData\")?.optString(\"continuation\")?.ifEmpty { null }\n            if (seekTok != null) { info.append(\"SEEK \"); menuInfo = info.toString(); return seekTok }\n            if (reloadTok != null) {\n                val allRoot = postReplay(reloadTok, offsetMs)\n                val conts = allRoot?.optJSONObject(\"continuationContents\")?.optJSONObject(\"liveChatContinuation\")?.optJSONArray(\"continuations\")\n                if (conts != null) {\n                    for (i in 0 until conts.length()) {\n                        val st = conts.optJSONObject(i)?.optJSONObject(\"playerSeekContinuationData\")?.optString(\"continuation\")?.ifEmpty { null }\n                        if (st != null) { info.append(\"SEEK2 \"); menuInfo = info.toString(); return st }\n                    }\n                }\n                info.append(\"RELOAD \"); menuInfo = info.toString(); return reloadTok\n            }\n            menuInfo = info.toString()\n            return null\n        }\n")
+          edit(p,"        while (true) {\n            if (continuationKey.isNullOrEmpty()) {",
+           "        while (true) {\n            if (mySession != sessionCounter.get()) break\n            if (continuationKey.isNullOrEmpty()) {")
+          edit(p,"            val chatResult = getLiveChatResult(continuationKey)\n",
+           "            val pos = positionProvider?.invoke() ?: 0L\n            if (positionProvider != null && seeked(pos)) { continuationKey = effectiveKey; nextOffset = -1L; forcedOffset = -1L; resetSeen() }\n            val fetchPos = if (sequential) pos else if (nextOffset >= 0) nextOffset else pos\n            if (positionProvider != null && !allTried) { allTried = true; val all = fetchAllChatToken(chatKey, pos); if (!all.isNullOrEmpty()) { allOk = true; sequential = true; effectiveKey = all; continuationKey = all } }\n            val useOffset = if (forcedOffset >= 0) forcedOffset else if (sequential && continuationKey != effectiveKey) -1L else maxOf(0L, fetchPos)\n            val wasForced = forcedOffset >= 0\n            forcedOffset = -1L\n            val chatResult = if (positionProvider != null) getLiveChatReplayResult(if (sequential) (continuationKey ?: effectiveKey) else effectiveKey, useOffset) else getLiveChatResult(continuationKey)\n            if (mySession != sessionCounter.get()) break\n            if (chatResult == null) { debugText = \"pos=\" + pos/1000 + \" sonuc yok \" + batchInfo; Thread.sleep(1000); continue }\n            fetched++\n            val dbgActions = chatResult.getActions()\n            val dbgOffs = dbgActions?.mapNotNull { it?.replayChatItemAction?.videoOffsetTimeMsec?.toLongOrNull() } ?: emptyList()\n            val dbgInner = dbgActions?.sumOf { it?.replayChatItemAction?.actions?.size ?: 0 } ?: 0\n            val rawSc = dbgActions?.sumOf { a -> a?.replayChatItemAction?.actions?.count { act -> act != null && findPaid(act) != null } ?: 0 } ?: 0\n            if (dbgOffs.isNotEmpty()) nextOffset = dbgOffs.last()\n            batchInfo = \"grup=\" + fetched + \" ic=\" + dbgInner + \" ilk=\" + ((dbgOffs.minOrNull() ?: -1)/1000) + \" son=\" + ((dbgOffs.maxOrNull() ?: -1)/1000) + \" istek=\" + useOffset/1000 + \" sc=\" + superCount + \" hamSC=\" + rawSc + \" sonSC=\" + lastSuper + \" \" + menuInfo\n            debugText = \"pos=\" + pos/1000 + \" \" + batchInfo + \" gosterilen=\" + shown\n            if (sequential && !wasForced && dbgOffs.isNotEmpty() && (dbgOffs.minOrNull() ?: 0L) > pos + 60000) {\n                forcedOffset = maxOf(0L, pos - 240000); continuationKey = effectiveKey; continue\n            }\n            if (!sequential && positionProvider != null && dbgOffs.isNotEmpty() && (dbgOffs.minOrNull() ?: 0L) > fetchPos + 120000) {\n                if (effectiveKey != chatKey) { effectiveKey = chatKey; continuationKey = chatKey; allOk = false }\n                nextOffset = pos; Thread.sleep(500); continue\n            }\n")
+          edit(p,"            val actions = chatResult?.getActions()\n            actions?.forEach { it?.let { onChatItem.onChatItem(ChatItemImpl(it)) } }\n",
+           "            val actions = chatResult?.getActions()\n            if (positionProvider == null) {\n                actions?.forEach { it?.let { val item = makeItem(it); val key = item.authorName.toString() + \"|\" + item.message.toString() + \"|\" + (deepFind(it, setOf(\"timestampUsec\"))?.toString() ?: \"\"); if (key.endsWith(\"|\") || synchronized(seenIds) { seenIds.add(key) }) onChatItem.onChatItem(item) } }\n            } else {\n                val sorted = actions?.sortedBy { it?.replayChatItemAction?.videoOffsetTimeMsec?.toLongOrNull() ?: 0L }\n                for (a in sorted ?: emptyList()) {\n                    if (mySession != sessionCounter.get()) break\n                    val r = a?.replayChatItemAction\n                    if (r != null) {\n                        val off = r.videoOffsetTimeMsec?.toLongOrNull() ?: 0L\n                        val nowPos = positionProvider?.invoke() ?: 0L\n                        if (seeked(nowPos)) { continuationKey = effectiveKey; nextOffset = -1L; resetSeen(); break }\n                        if (off < nowPos - 60000) continue\n                        if (dbgOffs.isNotEmpty() && dbgOffs.max() - dbgOffs.min() > 300000 && off > nowPos + 5000) break\n                        var wait = off - nowPos\n                        if (!sequential && wait > 20000) { nextOffset = nowPos; debugText = \"pos=\" + nowPos/1000 + \" uzak=\" + off/1000 + \" gosterilen=\" + shown + \" \" + batchInfo; Thread.sleep(1000); break }\n                        var reset = false\n                        if (wait > 0) debugText = \"pos=\" + nowPos/1000 + \" beklenen=\" + off/1000 + \" gosterilen=\" + shown + \" \" + batchInfo\n                        while (wait > 0) {\n                            Thread.sleep(200L)\n                            if (mySession != sessionCounter.get()) { reset = true; break }\n                            val now = positionProvider?.invoke() ?: 0L\n                            if (seeked(now)) { reset = true; break }\n                            if (now >= off) break\n                        }\n                        if (mySession != sessionCounter.get()) break\n                        if (reset) { continuationKey = effectiveKey; nextOffset = -1L; resetSeen(); lastPos = positionProvider?.invoke() ?: 0L; lastTime = System.currentTimeMillis(); break }\n                        val curPos = positionProvider?.invoke() ?: 0L\n                        if (off >= curPos - 60000 && curPos <= off + 180000) {\n                            r.actions?.forEach { act ->\n                                if (act != null) {\n                                    val item = makeItem(act)\n                                    val key = item.authorName.toString() + \"|\" + item.message.toString()\n                                    val exactKey = key + \"|\" + (deepFind(act, setOf(\"timestampUsec\"))?.toString() ?: off.toString())\n                                    val prev = lastShown[key]\n                                    val wallNow = System.currentTimeMillis()\n                                    val wallPrev = synchronized(wallShown) { wallShown[key] }\n                                    if (synchronized(seenIds) { seenIds.add(exactKey) }) {\n                                        \n                                        lastShown[key] = off\n                                        synchronized(wallShown) { wallShown[key] = wallNow; if (wallShown.size > 10000) wallShown.clear() }\n                                        shown++; onChatItem.onChatItem(item)\n                                    }\n                                }\n                            }\n                        }\n                    } else if (a != null) {\n                        val item = makeItem(a); val key = item.authorName.toString() + \"|\" + item.message.toString() + \"|\" + (deepFind(a, setOf(\"timestampUsec\"))?.toString() ?: \"\"); if (key.endsWith(\"|\") || synchronized(seenIds) { seenIds.add(key) }) onChatItem.onChatItem(item)\n                    }\n                }\n                lastPos = positionProvider?.invoke() ?: 0L; lastTime = System.currentTimeMillis()\n                if (lastShown.size > 10000) lastShown.clear()\n                if (seen.size > 20000) seen.clear()\n            }\n")
+          edit(p,"            timeoutMs?.run { Thread.sleep(timeoutMs.toLong()) }\n",
+           "            if (positionProvider == null) timeoutMs?.run { Thread.sleep(timeoutMs.toLong()) } else Thread.sleep(100)\n")
+          edit(p,"    private fun getLiveChatResult(chatKey: String): LiveChatResult? {",
+           "    private fun getLiveChatReplayResult(chatKey: String, offsetMs: Long): LiveChatResult? {\n        val chatQuery = if (offsetMs < 0) LiveChatApiParams.getLiveChatReplayQueryNoOffset(chatKey) else LiveChatApiParams.getLiveChatReplayQuery(chatKey, offsetMs)\n        val wrapper = mApi.getLiveChatReplay(chatQuery)\n        return RetrofitHelper.get(wrapper)\n    }\n\n    private fun getLiveChatResult(chatKey: String): LiveChatResult? {")
+          edit(find("LiveChatService.java"),
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n",
+           "    Observable<ChatItem> openLiveChatObserve(String chatKey);\n\n    void setPositionProvider(PositionProvider provider);\n\n    String getDebugText();\n\n    interface PositionProvider {\n        long getPositionMs();\n    }\n")
+          edit(find("YouTubeLiveChatService.java"),
+           "    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {",
+           "    @Override\n    public void setPositionProvider(PositionProvider provider) {\n        mLiveChatServiceInt.setPositionProvider(provider != null ? () -> provider.getPositionMs() : null);\n    }\n\n    @Override\n    public String getDebugText() {\n        return mLiveChatServiceInt.getDebugText();\n    }\n\n    @Override\n    public Observable<ChatItem> openLiveChatObserve(String chatKey) {")
+          p=find("ChatController.java")
+          rx(p, r"([ ]*)mChatAction = mChatService\.openLiveChatObserve\(mLiveChatKey\)", r"\1RxHelper.disposeActions(mChatAction);" + "\n" + r"\1mChatAction = mChatService.openLiveChatObserve(mLiveChatKey)")
+          edit(p,"    private String mLiveChatKey;\n",
+           "    private String mLiveChatKey;\n    private boolean mIsReplay;\n    private void applyPanel() {\n        try {\n            Object view = null;\n            for (Class<?> c = getClass(); c != null && view == null; c = c.getSuperclass()) {\n                for (java.lang.reflect.Field f : c.getDeclaredFields()) {\n                    if (f.getName().equals(\"mChatView\")) { f.setAccessible(true); view = f.get(this); }\n                }\n            }\n            if (view != null) {\n                for (Class<?> c = view.getClass(); c != null; c = c.getSuperclass()) {\n                    try {\n                        java.lang.reflect.Method mm = c.getDeclaredMethod(\"applySideWindow\", boolean.class);\n                        mm.setAccessible(true);\n                        mm.invoke(view, true);\n                        break;\n                    } catch (NoSuchMethodException ignored) {}\n                }\n            }\n        } catch (Exception ignored) {}\n    }\n")
+          edit(p,"        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n",
+           "        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        boolean _live = false;\n        try { Object _v = metadata.getClass().getMethod(\"isLive\").invoke(metadata); _live = Boolean.TRUE.equals(_v); } catch (Exception ignored) {}\n        mIsReplay = metadata != null && mLiveChatKey != null && (metadata.isLiveChatReplay() || !_live);\n")
+          edit(p,"        ChatReceiver chatReceiver = new ChatReceiverImpl();\n",
+           "        ChatReceiver chatReceiver = new ChatReceiverImpl();\n        try {\n            java.lang.reflect.Field vf = getClass().getDeclaredField(\"mChatView\");\n            vf.setAccessible(true);\n            Object view = vf.get(this);\n            if (view != null) {\n                for (Class<?> c = view.getClass(); c != null; c = c.getSuperclass()) {\n                    for (java.lang.reflect.Field f : c.getDeclaredFields()) {\n                        try {\n                            f.setAccessible(true);\n                            Object val = f.get(view);\n                            String fn = f.getName().toLowerCase();\n                            if (val instanceof java.util.Collection && (fn.contains(\"chat\") || fn.contains(\"message\") || fn.contains(\"item\"))) {\n                                ((java.util.Collection) val).clear();\n                            } else if (val != null && val.getClass().getName().contains(\"Adapter\")) {\n                                try { val.getClass().getMethod(\"clear\").invoke(val); } catch (Exception ignored) {}\n                                for (Class<?> ac = val.getClass(); ac != null; ac = ac.getSuperclass()) {\n                                    for (java.lang.reflect.Field af : ac.getDeclaredFields()) {\n                                        try {\n                                            af.setAccessible(true);\n                                            Object av = af.get(val);\n                                            String an = af.getName().toLowerCase();\n                                            if (av instanceof java.util.Collection && (an.contains(\"chat\") || an.contains(\"message\") || an.contains(\"item\") || an.contains(\"wrapper\"))) {\n                                                ((java.util.Collection) av).clear();\n                                            }\n                                        } catch (Exception ignored) {}\n                                    }\n                                }\n                                try { val.getClass().getMethod(\"notifyDataSetChanged\").invoke(val); } catch (Exception ignored) {}\n                            }\n                        } catch (Exception ignored) {}\n                    }\n                }\n            }\n        } catch (Exception ignored) {}\n        mChatService.setPositionProvider(mIsReplay ? () -> getPlayer() != null ? getPlayer().getPositionMs() : 0 : null);\n")
+          edit(p,"            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n",
+           "            settingsPresenter.appendRadioCategory(chatCategoryTitle, options);\n            android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n            int curWidth = prefs.getInt(\"panel_width\", 300);\n            List<OptionItem> widthOptions = new ArrayList<>();\n            int[] widths = {220, 300, 400};\n            String[] widthNames = {\"Dar\", \"Orta\", \"Geniş\"};\n            for (int i = 0; i < widths.length; i++) {\n                final int w = widths[i];\n                widthOptions.add(UiOptionItem.from(widthNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_width\", w).apply();\n                    settingsPresenter.closeDialog();\n                    applyPanel();\n                }, curWidth == w));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel genişliği\", widthOptions);\n            int curAlpha = prefs.getInt(\"panel_alpha\", 255);\n            List<OptionItem> bgOptions = new ArrayList<>();\n            int[] alphas = {0, 128, 254, 255};\n            String[] bgNames = {\"Saydam\", \"Yarı saydam\", \"Açık siyah\", \"Siyah\"};\n            for (int i = 0; i < alphas.length; i++) {\n                final int a = alphas[i];\n                bgOptions.add(UiOptionItem.from(bgNames[i], optionItem -> {\n                    prefs.edit().putInt(\"panel_alpha\", a).apply();\n                    settingsPresenter.closeDialog();\n                    applyPanel();\n                }, curAlpha == a));\n            }\n            settingsPresenter.appendRadioCategory(\"Panel arka planı\", bgOptions);\n")
+          p=find("LiveChatView.java")
+          edit(p,"        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            return;\n        }\n",
+           "        if (mChatReceiver == null) {\n            setVisibility(View.GONE);\n            applySideWindow(false);\n            return;\n        }\n")
+          edit(p,"        alignChat();\n\n        setVisibility(View.VISIBLE);\n",
+           "        alignChat();\n        applySideWindow(true);\n\n        setVisibility(View.VISIBLE);\n")
+          edit(p,"    private void alignChat() {",
+           "    private void applySideWindow(boolean open) {\n        View parent = (View) getParent();\n        if (parent == null || !(parent.getParent() instanceof ViewGroup)) return;\n        ViewGroup root = (ViewGroup) parent.getParent();\n        View oldAmbient = root.findViewWithTag(\"ambient_bg\");\n        if (oldAmbient != null) oldAmbient.setVisibility(View.GONE);\n        android.content.SharedPreferences prefs = getContext().getSharedPreferences(\"chat_replay\", android.content.Context.MODE_PRIVATE);\n        int widthSp = prefs.getInt(\"panel_width\", 300);\n        int alpha = prefs.getInt(\"panel_alpha\", 255);\n        int width = open ? (int) android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP, widthSp, getResources().getDisplayMetrics()) : 0;\n        int marginWidth = (open && alpha >= 200) ? width : 0;\n        FrameLayout.LayoutParams wrapperLp = (FrameLayout.LayoutParams) parent.getLayoutParams();\n        if (open) wrapperLp.width = width;\n        parent.setLayoutParams(wrapperLp);\n        if (open && getLayoutParams() != null) {\n            android.view.ViewGroup.LayoutParams lp2 = getLayoutParams();\n            lp2.width = width;\n            setLayoutParams(lp2);\n        }\n        int bgColor = !open ? android.graphics.Color.TRANSPARENT : alpha == 254 ? android.graphics.Color.rgb(45, 45, 45) : android.graphics.Color.argb(alpha, 0, 0, 0);\n        java.util.ArrayList<View> stack = new java.util.ArrayList<>();\n        stack.add(parent);\n        stack.add(this);\n        while (!stack.isEmpty()) {\n            View v = stack.remove(stack.size() - 1);\n            boolean isSuper = v instanceof android.widget.TextView && String.valueOf(((android.widget.TextView) v).getText()).matches(\".*(💰|🎁|🎉).*\");\n            v.setBackgroundColor(bgColor);\n            if (v instanceof android.widget.AbsListView) {\n                ((android.widget.AbsListView) v).setCacheColorHint(android.graphics.Color.TRANSPARENT);\n                ((android.widget.AbsListView) v).invalidateViews();\n            }\n            if (v instanceof ViewGroup) {\n                ViewGroup vg = (ViewGroup) v;\n                for (int i = 0; i < vg.getChildCount(); i++) stack.add(vg.getChildAt(i));\n            }\n        }\n        boolean left = PlayerTweaksData.instance(getContext()).isChatPlacedLeft();\n        String[] names = {\"leanback_subtitles\", \"playback_controls_dock\", \"playback_fragment_background\"};\n        for (String name : names) {\n            int id = getResources().getIdentifier(name, \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && v.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();\n                lp.leftMargin = left ? marginWidth : 0;\n                lp.rightMargin = left ? 0 : marginWidth;\n                v.setLayoutParams(lp);\n            }\n        }\n        root.post(() -> {\n            int id = getResources().getIdentifier(\"surface_root\", \"id\", getContext().getPackageName());\n            View v = id != 0 ? root.findViewById(id) : null;\n            if (v != null && root.getWidth() > 0) {\n                float scale = marginWidth > 0 ? (root.getWidth() - marginWidth) / (float) root.getWidth() : 1f;\n                v.setPivotX(left ? v.getWidth() : 0);\n                v.setPivotY(v.getHeight() / 2f);\n                v.setScaleX(scale);\n                v.setScaleY(scale);\n            }\n        });\n    }\n\n    private void alignChat() {")
+          for p in glob.glob("**/*[Cc]hat*.java",recursive=True):
+              s=open(p).read()
+              if "getText()" in s and ".setText(" in s:
+                  def repl(m):
+                      tv=m.group(1); expr=m.group(2)
+                      return m.group(0)+"\n try { String _ct=String.valueOf("+expr+"); boolean _chat=_ct.contains(\"💰\")||_ct.contains(\"🎁\")||_ct.contains(\"🎉\")||_ct.contains(\": \"); if(_chat){ _ct=_ct.replaceAll(\":[a-zA-Z0-9_+-]+:\",\"\"); "+tv+".setText(_ct); int _a="+tv+".getContext().getSharedPreferences(\"chat_replay\",0).getInt(\"panel_alpha\",255); int _bg=_a==254?android.graphics.Color.rgb(45,45,45):android.graphics.Color.argb(_a,0,0,0); try { android.view.View _p=(android.view.View)"+tv+".getParent(); if(_p!=null){ _p.setBackgroundColor(_bg); android.view.View _g=(android.view.View)_p.getParent(); if(_g!=null&&(_g instanceof android.widget.AbsListView||_g.getClass().getName().contains(\"Recycler\"))) _g.setBackgroundColor(_bg); } } catch(Exception _e2) {} if(_ct.contains(\"💰\")){ java.util.regex.Matcher _m=java.util.regex.Pattern.compile(\"[0-9][0-9.,]*\").matcher(_ct); double _n=0; if(_m.find()) _n=Double.parseDouble(_m.group().replace(\".\",\"\").replace(\",\",\".\")); int _c=0; "+tv+".setBackgroundColor(_c); "+tv+".setTextColor(0xFF000000); } else if(_ct.contains(\"🎁\")||_ct.contains(\"🎉\")){ "+tv+".setBackgroundColor(0x00000000); "+tv+".setTextColor(0xFFFFFFFF); } else { "+tv+".setBackgroundColor(_bg); "+tv+".setTextColor(0xFFFFFFFF); } } } catch(Exception _e) {}"
+                  s2,c=re.subn(r"([A-Za-z0-9_.]+)\.setText\(([^;]*?getText\(\)[^;]*?)\);",repl,s)
+                  if c:
+                      print("renk yamasi",p,c); open(p,"w").write(s2)
+          p="smarttubetv/build.gradle"; s=open(p).read(); s=re.sub(r"[^\n]*abiFilters[^\n]*\n", "", s); s=re.sub(r"include\s+'armeabi-v7a'(?:\s*,\s*'(?:arm64-v8a|x86)')+", "include 'armeabi-v7a'", s); s=s.replace("universalApk true", "universalApk false"); open(p,"w").write(s)
+          print("token fix ok")
+          PYEOF
+      - name: YouTube chat style
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re
+          for p in glob.glob("**/LiveChatView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              header = """
+          try {
+              android.view.View _hdr = parent.findViewWithTag("edz_chat_header");
+              if (_hdr == null) {
+                  android.widget.LinearLayout _bar = new android.widget.LinearLayout(getContext());
+                  _bar.setTag("edz_chat_header");
+                  _bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  _bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  int _pad = (int) (16 * getResources().getDisplayMetrics().density);
+                  _bar.setPadding(_pad, _pad / 2, _pad, _pad / 2);
+                  android.widget.TextView _title = new android.widget.TextView(getContext());
+                  _title.setText("Canlı sohbet");
+                  _title.setTextColor(0xFFFFFFFF);
+                  _title.setTextSize(18);
+                  _title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  _bar.addView(_title, new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  android.widget.TextView _close = new android.widget.TextView(getContext());
+                  _close.setText("✕");
+                  _close.setTextColor(0xFFFFFFFF);
+                  _close.setTextSize(18);
+                  _close.setPadding(_pad, 0, 0, 0);
+                  _close.setOnClickListener(v -> setVisibility(android.view.View.GONE));
+                  _bar.addView(_close);
+                  android.widget.FrameLayout.LayoutParams _lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  _lp.gravity = android.view.Gravity.TOP;
+                  ((android.view.ViewGroup) parent).addView(_bar, _lp);
+                  _hdr = _bar;
+              }
+              _hdr.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+              _hdr.setBackgroundColor(bgColor);
+              _hdr.bringToFront();
+          } catch (Exception ignored) {}
+          """
+              if "edz_chat_header" not in s:
+                  s2 = s.replace("        root.post(() -> {", header + "        root.post(() -> {", 1)
+                  assert s2 != s, "baslik yeri yok"
+                  open(p, "w", encoding="utf-8").write(s2)
+                  print("baslik eklendi", p)
+          style = (
+           ' try { String _t=String.valueOf(TV.getText()); int _d=(int)(8*TV.getResources().getDisplayMetrics().density); TV.setLineSpacing(0,1.15f); TV.setBackgroundColor(0x00000000);'
+           ' if(false){ android.graphics.drawable.GradientDrawable _g=new android.graphics.drawable.GradientDrawable(); _g.setCornerRadius(_d*1.5f); _g.setColor(0);'
+           ' java.util.regex.Matcher _m=java.util.regex.Pattern.compile("[0-9][0-9.,]*").matcher(_t); double _n=0; if(_m.find()){ try{_n=Double.parseDouble(_m.group().replace(".","").replace(",","."));}catch(Exception _e3){} }'
+           ' if(_t.contains("💰")) _g.setColor(0);'
+           ' TV.setBackground(_g); TV.setTextColor(0xFFFFFFFF); TV.setPadding(0,_d/2,_d*2,_d/2);'
+           ' try{ android.view.ViewGroup.MarginLayoutParams _mlp=(android.view.ViewGroup.MarginLayoutParams)TV.getLayoutParams(); _mlp.setMargins(_d,_d/2,_d,_d/2); TV.setLayoutParams(_mlp); }catch(Exception _e4){} }'
+           ' else if(_t.contains(": ")){ int _i=_t.indexOf(": "); android.text.SpannableString _sp=new android.text.SpannableString(_t);'
+           ' _sp.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),0,_i,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);'
+           ' _sp.setSpan(new android.text.style.ForegroundColorSpan(0xFFAAAAAA),0,_i,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);'
+           ' TV.setText(_sp); TV.setBackgroundColor(0x00000000); TV.setTextColor(0xFFFFFFFF); TV.setPadding(_d*2,_d/2,_d*2,_d/2); } } catch(Exception _e) {} /*edz_yt_style*/'
+          )
+          for p in glob.glob("**/*[Cc]hat*.java", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "getText()" in s and ".setText(" in s and "edz_yt_style" not in s:
+                  def repl(m):
+                      return m.group(0) + style.replace("TV", m.group(1))
+                  s2, c = re.subn(r"([A-Za-z0-9_.]+)\.setText\(([^;]*?getText\(\)[^;]*?)\);", repl, s)
+                  if c:
+                      open(p, "w", encoding="utf-8").write(s2)
+                      print("yt bicimi", p, c)
+          print("youtube sohbet ok")
+          PYEOF
+
+      - name: Chat color off
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/*.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              if "MessageHolder" in p or "chatkit" in p.lower():
+                  s=re.sub(r"ViewCompat\.setBackground\(([^,;]+),[^;]*\);", r"ViewCompat.setBackground(\1, null);", s)
+                  s=re.sub(r"(?<!ViewCompat)\.setBackgroundColor\([^;]*\);", ".setBackgroundColor(0x00000000);", s)
+              if s!=o: open(p,"w",encoding="utf-8").write(s); print("renk kapali",p)
+          PYEOF
+
+      - name: Chat color off 2
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("chatkit/**/*.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              s=re.sub(r"\.setBackgroundResource\([^;]*\);", ".setBackgroundColor(0x00000000);", s)
+              s=re.sub(r"\.setBackgroundTintList\([^;]*\);", ".setBackgroundTintList(null);", s)
+              if s!=o: open(p,"w",encoding="utf-8").write(s); print("renk2",p)
+          for p in glob.glob("chatkit/**/res/**/*.xml",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              s=re.sub(r"#[0-9A-Fa-f]{6,8}", "#00000000", s)
+              if s!=o: open(p,"w",encoding="utf-8").write(s); print("renk xml",p)
+          PYEOF
+      - name: Edzapp personalization
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re, os, zlib, struct
+          ACCOUNT = ["account", "profile", "avatar", "sign", "user", "person", "anonymous", "guest"]
+          def is_account(name):
+              return any(k in name.lower() for k in ACCOUNT)
+          for p in glob.glob("**/build.gradle", recursive=True):
+              s = open(p).read()
+              s2 = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "edz.tr"', s)
+              s2 = re.sub(r"applicationId\s+'[^']+'", "applicationId 'edz.tr'", s2)
+              if s2 != s:
+                  open(p, "w").write(s2); print("paket", p)
+          for p in glob.glob("**/res/values*/strings.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              s2 = s.replace("SmartTube TV", "Edzapp").replace("SmartTube", "Edzapp")
+              s2 = re.sub(r'(<string name="app_name"[^>]*>)[^<]*(</string>)', r'\1Edzapp\2', s2)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("isim", p)
+          logo = '''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#E8E8E8" android:pathData="M32,26h46l-6,12H44v8h24l-6,12H44v8h34l-6,12H32z"/>
+          </vector>
+          '''
+          person = '''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M12,12c2.7,0 4.8,-2.1 4.8,-4.8S14.7,2.4 12,2.4 7.2,4.5 7.2,7.2 9.3,12 12,12zM12,14.4c-3.2,0 -9.6,1.6 -9.6,4.8v2.4h19.2v-2.4c0,-3.2 -6.4,-4.8 -9.6,-4.8z"/>
+          </vector>
+          '''
+          for d in glob.glob("**/src/*/res/drawable", recursive=True):
+              open(os.path.join(d, "edz_logo.xml"), "w").write(logo)
+              open(os.path.join(d, "edz_person.xml"), "w").write(person)
+              print("logo", d)
+          for p in glob.glob("**/src/*/AndroidManifest.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "android:icon" not in s and "android:banner" not in s: continue
+              if "xmlns:tools" not in s:
+                  s = s.replace("<manifest", '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
+              s = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/edz_logo"', s)
+              s = re.sub(r'android:banner="[^"]*"', 'android:banner="@drawable/edz_logo"', s)
+              if "tools:replace" not in s and "<application" in s:
+                  s = s.replace("<application", '<application tools:replace="android:icon,android:roundIcon,android:banner"', 1)
+              if "REQUEST_INSTALL_PACKAGES" not in s:
+                  s = s.replace("<application", '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application', 1)
+              open(p, "w", encoding="utf-8").write(s); print("manifest", p)
+          for p in glob.glob("**/google-services.json", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2 = re.sub(r'"package_name"\s*:\s*"[^"]+"', '"package_name": "edz.tr"', s)
+              open(p, "w", encoding="utf-8").write(s2); print("google paketi", p)
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          def make_png(w, h):
+              raw = b""
+              for y in range(h):
+                  raw += b"\x00"
+                  for x in range(w):
+                      u, v = x / w, y / h
+                      e = (0.30 < u < 0.42 and 0.24 < v < 0.76) or (0.30 < u < 0.72 and 0.24 < v < 0.36) or (0.30 < u < 0.64 and 0.44 < v < 0.56) or (0.30 < u < 0.72 and 0.64 < v < 0.76)
+                      raw += bytes((232, 232, 232, 255)) if e else bytes((0, 0, 0, 255))
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          def make_person_png(w=256, h=256):
+              raw = b""
+              for y in range(h):
+                  raw += b"\x00"
+                  for x in range(w):
+                      u, v = x / w, y / h
+                      head = (u - 0.5) ** 2 + (v - 0.34) ** 2 < 0.17 ** 2
+                      body = ((u - 0.5) / 0.34) ** 2 + ((v - 0.92) / 0.34) ** 2 < 1 and v > 0.58
+                      raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          png_square = make_png(512, 512)
+          png_banner = make_png(640, 360)
+          png_person = make_person_png()
+          for p in glob.glob("**/src/*/res/**/*.png", recursive=True):
+              base = os.path.basename(p).lower()
+              if is_account(base):
+                  open(p, "wb").write(png_person); print("oturum png", p); continue
+              if any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]):
+                  open(p, "wb").write(png_banner if "banner" in base else png_square)
+                  print("png logo", p)
+          for p in glob.glob("**/src/*/res/**/*.xml", recursive=True):
+              if "values" in p: continue
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              def logo_ref(m):
+                  return "@drawable/edz_person" if is_account(m.group(0)) else "@drawable/edz_logo"
+              s2 = re.sub(r'@(?:drawable|mipmap)/[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person|anonymous|guest)[A-Za-z0-9_]*', logo_ref, s, flags=re.I)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("ic logo", p)
+          REDS = ["#FF0000", "#F44336", "#E62117", "#CC0000", "#FF0033", "#D32F2F", "#B71C1C", "#FF1744", "#E53935", "#FF5252"]
+          GREY = "#2B2B2B"
+          for p in glob.glob("**/src/*/res/drawable*/*.xml", recursive=True):
+              base = os.path.basename(p).lower()
+              if is_account(base):
+                  open(p, "w", encoding="utf-8").write(person); print("oturum simgesi", p)
+              elif any(k in base for k in ["logo", "banner", "launcher", "splash", "badge", "brand", "smart", "tube", "app_icon", "app_banner"]) and "edz_logo" not in base:
+                  open(p, "w", encoding="utf-8").write(logo); print("logo dosyasi", p)
+              elif "search" in base or "orb" in base:
+                  s = open(p, encoding="utf-8", errors="ignore").read()
+                  s2 = s
+                  for r in REDS:
+                      pass
+                  pass
+                  if s2 != s:
+                      open(p, "w", encoding="utf-8").write(s2); print("arama gri", p)
+          for p in glob.glob("**/src/*/res/values*/*.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              def grey_search(m):
+                  return m.group(0)
+              s2 = re.sub(r'<color name="[^"]*(?:search|orb|affordance)[^"]*"[^>]*>[^<]*</color>', grey_search, s, flags=re.I)
+              s2 = re.sub(r'<item name="[^"]*(?:search|orb|affordance)[^"]*[Cc]olor[^"]*"[^>]*>[^<]*</item>', grey_search, s2, flags=re.I)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("arama rengi gri", p)
+          for pat in ["**/*.java", "**/*.kt"]:
+              for p in glob.glob(pat, recursive=True):
+                  s = open(p, encoding="utf-8", errors="ignore").read()
+                  def code_ref(m):
+                      return "R.drawable.edz_person" if is_account(m.group(0)) else "R.drawable.edz_logo"
+                  s2 = re.sub(r'R\.(?:drawable|mipmap)\.[A-Za-z0-9_]*(?:logo|banner|launcher|splash|badge|brand|smart|tube|app_icon|app_banner|account|profile|avatar|sign|user|person|anonymous|guest)[A-Za-z0-9_]*', code_ref, s, flags=re.I)
+                  s2, c1 = re.subn(r'\.(setSearchAffordanceColor|setOrbColor|setSearchOrbColor|setAffordanceColor)\s*\([^)]*\)', r'.\1(0xFF2B2B2B)', s2)
+                  s2, c3 = re.subn(r'(void\s+(?:setSearchAffordanceColor|setOrbColor|setSearchOrbColor)\s*\(\s*(?:@\w+\s*)?int\s+(\w+)\s*\)\s*\{)', r'\1 \2 = 0xFF2B2B2B;', s2)
+                  if c1 or c3:
+                      print("arama butonu gri", p, c1 + c3)
+                  if s2 != s:
+                      open(p, "w", encoding="utf-8").write(s2); print("kod logo/arama", p)
+          print("edzapp ok")
+          PYEOF
+      - name: Search white and paid color fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re
+          # Arama yazisi beyaz: degerler
+          for p in glob.glob("**/src/*/res/values*/*.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              def white(m):
+                  return re.sub(r'>[^<]*<', '>#FFFFFF<', m.group(0))
+              s2 = re.sub(r'<color name="[^"]*(?:search|orb)[^"]*(?:text|hint|font|title)[^"]*"[^>]*>[^<]*</color>', white, s, flags=re.I)
+              s2 = re.sub(r'<item name="[^"]*(?:search|orb)[^"]*(?:text|hint|font)[^"]*"[^>]*>[^<]*</item>', white, s2, flags=re.I)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("arama yazisi beyaz", p)
+          # Arama yazisi beyaz: layoutlar
+          for p in glob.glob("**/src/*/res/layout*/*.xml", recursive=True):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "search" not in p.lower() and "search" not in s.lower():
+                  continue
+              def fix_tag(m):
+                  tag = m.group(0)
+                  tag = re.sub(r'android:textColor="[^"]*"', 'android:textColor="#FFFFFF"', tag)
+                  tag = re.sub(r'android:textColorHint="[^"]*"', 'android:textColorHint="#DDDDDD"', tag)
+                  if "android:textColor=" not in tag:
+                      tag = tag[:-2] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD" />' if tag.endswith("/>") else tag[:-1] + ' android:textColor="#FFFFFF" android:textColorHint="#DDDDDD">'
+                  return tag
+              s2 = re.sub(r'<(?:EditText|TextView|androidx\.appcompat\.widget\.AppCompatEditText|androidx\.appcompat\.widget\.AppCompatTextView)\b[^>]*>', fix_tag, s)
+              if s2 != s:
+                  open(p, "w", encoding="utf-8").write(s2); print("layout arama beyaz", p)
+          # Parali yorum rengi: chatkit dahil tum mesaj gorunumleri
+          style = (
+           ' try { String _t=String.valueOf(TV.getText()); boolean _paid=_t.contains("💰")||_t.contains("🎁")||_t.contains("🎉")||_t.matches("(?s).*([₺$€£]\\\\s*[0-9]|[0-9][0-9.,]*\\\\s*(TL|₺|USD|EUR)).*");'
+           ' if(_paid){ int _d=(int)(8*TV.getResources().getDisplayMetrics().density); android.graphics.drawable.GradientDrawable _g=new android.graphics.drawable.GradientDrawable(); _g.setCornerRadius(_d*1.5f);'
+           ' java.util.regex.Matcher _m=java.util.regex.Pattern.compile("[0-9][0-9.,]*").matcher(_t); double _n=0; if(_m.find()){ try{_n=Double.parseDouble(_m.group().replace(".","").replace(",","."));}catch(Exception _e3){} }'
+           ' _g.setColor(0);'
+           ' TV.setBackground(_g); TV.setTextColor(0xFFFFFFFF); TV.setPadding(0,_d/2,_d*2,_d/2); } } catch(Exception _e) {} /*edz_paid_fix*/'
+          )
+          for p in glob.glob("**/*.java", recursive=True):
+              low = p.lower()
+              if "chat" not in low and "message" not in low:
+                  continue
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if ".setText(" not in s or "edz_paid_fix" in s:
+                  continue
+              def repl(m):
+                  return m.group(0) + style.replace("TV", m.group(1))
+              s2, c = re.subn(r"([A-Za-z0-9_.]+)\.setText\(([^;]*?(?:getText\(\)|getMessage\(\)|message|text)[^;]*?)\);", repl, s)
+              if c:
+                  open(p, "w", encoding="utf-8").write(s2); print("parali renk", p, c)
+          print("duzeltmeler ok")
+          PYEOF
+      - name: Sign in icon png fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, zlib, struct
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          w = h = 256
+          raw = b""
+          for y in range(h):
+              raw += b"\x00"
+              for x in range(w):
+                  u, v = x / w, y / h
+                  head = (u - 0.5) ** 2 + (v - 0.32) ** 2 < 0.19 ** 2
+                  body = ((u - 0.5) / 0.38) ** 2 + ((v - 0.95) / 0.38) ** 2 < 1 and v > 0.56
+                  raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
+          png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          for p in glob.glob("**/browse_title_account.png", recursive=True):
+              open(p, "wb").write(png); print("beyaz kisi", p)
+          for p in glob.glob("**/NavigateTitleView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2 = s.replace("R.drawable.edz_person", "R.drawable.browse_title_account")
+              open(p, "w", encoding="utf-8").write(s2); print("pngye cevrildi", p, s != s2)
+          PYEOF
+      - name: Sign in icon size and color fix
+        run: |
+          python3 - <<'PYEOF'
+          import glob, zlib, struct, re, os
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          def person_png(size):
+              raw = b""
+              for y in range(size):
+                  raw += b"\x00"
+                  for x in range(size):
+                      u, v = x / size, y / size
+                      head = (u - 0.5) ** 2 + (v - 0.38) ** 2 < 0.13 ** 2
+                      body = ((u - 0.5) / 0.26) ** 2 + ((v - 0.88) / 0.26) ** 2 < 1 and v > 0.58
+                      raw += bytes((255, 255, 255, 255)) if head or body else bytes((0, 0, 0, 0))
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          sizes = {"mdpi": 32, "hdpi": 48, "xhdpi": 64, "xxhdpi": 96, "xxxhdpi": 128}
+          for p in glob.glob("**/browse_title_account.png", recursive=True):
+              size = 48
+              for k, v in sizes.items():
+                  if k in p: size = v
+              open(p, "wb").write(person_png(size)); print("kucuk beyaz kisi", p, size)
+          extra = (' try { mAccountView.getClass().getMethod("setOrbColor", int.class).invoke(mAccountView, 0xFF2B2B2B); } catch (Exception e) {}'
+                   ' try { mAccountView.getClass().getMethod("setOrbIconColor", int.class).invoke(mAccountView, 0xFFFFFFFF); } catch (Exception e) {}'
+                   ' try { mAccountView.getClass().getMethod("setIconColor", int.class).invoke(mAccountView, 0xFFFFFFFF); } catch (Exception e) {}')
+          for p in glob.glob("**/NavigateTitleView.java", recursive=True):
+              s = open(p, encoding="utf-8").read()
+              s2, c = re.subn(r"(mAccountView\.setOrbIcon\([^;]*\);)", r"\1" + extra, s)
+              open(p, "w", encoding="utf-8").write(s2); print("orb rengi", p, c)
+          PYEOF
+      - name: Update system
+        env:
+          RUN_NO: ${{ github.run_number }}
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re, os
+          run = 1000 + int(os.environ["RUN_NO"])
+          for p in glob.glob("**/build.gradle", recursive=True):
+              s = open(p).read()
+              s2 = re.sub(r'versionCode\s+\d+', 'versionCode %d' % (900000 + run), s)
+              s2 = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.0.%d"' % run, s2)
+              s2 = re.sub(r"versionName\s+'[^']+'", "versionName '1.0.%d'" % run, s2)
+              if s2 != s:
+                  open(p, "w").write(s2); print("surum", p, run)
+          method = '''
+              private void checkEdzUpdate() {
+                  new Thread(() -> {
+                      try {
+                          java.net.URL u = new java.net.URL(\"https://api.github.com/repos/edz-tr/SmartTube/releases/latest");
+                          java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+                          c.setRequestProperty("Accept", "application/vnd.github+json");
+                          java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream()));
+                          StringBuilder sb = new StringBuilder(); String l;
+                          while ((l = r.readLine()) != null) sb.append(l);
+                          org.json.JSONObject j = new org.json.JSONObject(sb.toString());
+                          String tag = j.optString("tag_name");
+                          int latest = Integer.parseInt(tag.substring(tag.lastIndexOf('.') + 1));
+                          String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                          int cur = Integer.parseInt(vn.substring(vn.lastIndexOf('.') + 1));
+                          if (latest > cur) {
+                              String url = "https://github.com/edz-tr/SmartTube/releases/download/" + tag + "/Edzapp.apk";
+                              runOnUiThread(() -> {
+                                  try {
+                                      new android.app.AlertDialog.Builder(this)
+                                          .setTitle("Yeni sürüm var")
+                                          .setMessage(tag + " sürümü çıktı. Güncellensin mi?")
+                                          .setPositiveButton("Güncelle", (d, w) -> {
+                                              try {
+                                                  android.app.DownloadManager dm = (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                                                  android.app.DownloadManager.Request req = new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+                                                  req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "Edzapp.apk");
+                                                  req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                                                  long id = dm.enqueue(req);
+                                                  android.content.BroadcastReceiver br = new android.content.BroadcastReceiver() {
+                                                      public void onReceive(android.content.Context ctx, android.content.Intent in) {
+                                                          long done = in.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                                                          if (done == id) {
+                                                              android.net.Uri uri = dm.getUriForDownloadedFile(id);
+                                                              android.content.Intent install = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                                                              install.setDataAndType(uri, "application/vnd.android.package-archive");
+                                                              install.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                                              ctx.startActivity(install);
+                                                          }
+                                                      }
+                                                  };
+                                                  registerReceiver(br, new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+                                              } catch (Exception e) {}
+                                          })
+                                          .setNegativeButton("Sonra", null)
+                                          .show();
+                                  } catch (Exception e) {}
+                              });
+                          }
+                      } catch (Exception e) {}
+                  }).start();
+              }
+          '''
+          hits = glob.glob("**/SplashActivity.java", recursive=True)
+          print("splash", hits)
+          assert hits
+          p = hits[0]
+          s = open(p, encoding="utf-8").read()
+          s2, c = re.subn(r"(super\.onCreate\([^;]*\);)", r"\1\n        checkEdzUpdate();", s, count=1)
+          assert c, "onCreate yok"
+          idx = s2.rstrip().rfind("}")
+          s2 = s2[:idx] + method + s2[idx:]
+          open(p, "w", encoding="utf-8").write(s2)
+          print("guncelleme kontrolu eklendi")
+          PYEOF
+      - name: Fixed signing key
+        run: |
+          if [ ! -f edz.keystore ]; then
+            keytool -genkeypair -keystore edz.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Edzapp"
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add edz.keystore
+            git commit -m "Add fixed signing key"
+            git push
+          fi
+          mkdir -p ~/.android
+          cp edz.keystore ~/.android/debug.keystore
+          echo "sabit imza hazir"
+
+      - name: Chat button always visible
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/*.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              s=re.sub(r"((?:mChatAction|chatAction|mLiveChatAction)\.(?:setVisible|setEnabled)\()[^;]*?(\);)", r"\g<1>true\g<2>", s)
+              if s!=o: open(p,"w",encoding="utf-8").write(s); print("chat buton gorunur",p)
+          PYEOF
+
+      - name: Force chat not comments
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/*.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              s=re.sub(r"(boolean\s+(?:isChatAvailable|isLiveChatAvailable|hasLiveChat|isChatEnabled)\s*\(\s*\)\s*\{)\s*return[^;]*;", r"\1 return true;", s)
+              if "action_chat" in s or "ChatController" in s:
+                  print("CHAT DOSYA",p)
+                  for line in s.splitlines():
+                      if any(k in line for k in ["action_chat","ChatController","omment","LiveChatKey","isLive"]): print(p,line.strip()[:200])
+              if s!=o: open(p,"w",encoding="utf-8").write(s); print("chat zorla",p)
+          PYEOF
+
+
+      - name: Chat button add
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/VideoPlayerGlue.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read(); o=s
+              for line in s.splitlines():
+                  if "adapter.add" in line or "action_chat" in line or "omment" in line: print(p,line.strip()[:200])
+              if "adapter.add(mActions.get(R.id.action_chat))" not in s:
+                  s2,c=re.subn(r"([ ]*adapter\.add\(mActions\.get\(R\.id\.[A-Za-z0-9_]*[Cc]omment[A-Za-z0-9_]*\)\);)",
+                   r"\1\n            adapter.add(mActions.get(R.id.action_chat));", s, count=1)
+                  print("chat buton eklendi",c); s=s2
+              if s!=o: open(p,"w",encoding="utf-8").write(s)
+          PYEOF
+
+      - name: Panel live chat field
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/*.kt",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read()
+              if "data class EngagementPanel" in s:
+                  print("PANEL DOSYA",p)
+                  for i,line in enumerate(s.splitlines(),1): print(i,line.rstrip()[:160])
+                  s2,c=re.subn(r"([ ]*val sectionListRenderer:)", r"        val liveChatRenderer: com.liskovsoft.youtubeapi.next.v2.gen.WatchNextResult.Contents.SingleColumnWatchNextResults.ConversationBar.LiveChatRenderer? = null,\n\1", s)
+                  print("alan eklendi",c)
+                  if c: open(p,"w",encoding="utf-8").write(s2)
+          PYEOF
+
+      - name: Canli Yorumlar bolumu
+        run: |
+          python3 - <<'PYEOF'
+          import glob
+          for p in glob.glob("**/ChatController.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read()
+              if "edz_bolum" in s: continue
+              s=s.replace("    private String mLiveChatKey;\n","    private String mLiveChatKey;\n    private Object mEdzMetadata; // edz_bolum\n",1)
+              s=s.replace("        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n","        mLiveChatKey = metadata != null ? metadata.getLiveChatKey() : null;\n        mEdzMetadata = metadata;\n",1)
+              lines=[
+              '            List<OptionItem> bolumOptions = new ArrayList<>();',
+              '            boolean edzCanli = prefs.getBoolean("bolum_canli", true);',
+              '            bolumOptions.add(UiOptionItem.from("Canlı", optionItem -> {',
+              '                prefs.edit().putBoolean("bolum_canli", true).apply();',
+              '                settingsPresenter.closeDialog();',
+              '                try { getPlayerData().getClass().getMethod("setLiveChatEnabled", boolean.class).invoke(getPlayerData(), true); } catch (Exception ignored) {}',
+              '                try { onButtonClicked(R.id.action_chat, PlayerUI.BUTTON_ON); } catch (Exception ignored) {}',
+              '            }, edzCanli));',
+              '            bolumOptions.add(UiOptionItem.from("Yorumlar", optionItem -> {',
+              '                prefs.edit().putBoolean("bolum_canli", false).apply();',
+              '                settingsPresenter.closeDialog();',
+              '                try { getPlayerData().getClass().getMethod("setLiveChatEnabled", boolean.class).invoke(getPlayerData(), false); } catch (Exception ignored) {}',
+              '                try { onButtonClicked(R.id.action_chat, PlayerUI.BUTTON_OFF); } catch (Exception ignored) {}',
+              '                try { java.lang.reflect.Field vf = getClass().getDeclaredField("mChatView"); vf.setAccessible(true); Object vw = vf.get(this); if (vw instanceof android.view.View) ((android.view.View) vw).setVisibility(android.view.View.GONE); } catch (Exception ignored) {}',
+              '                try { java.lang.reflect.Field af = getClass().getDeclaredField("mChatAction"); af.setAccessible(true); Object ac = af.get(this); if (ac != null) ac.getClass().getMethod("dispose").invoke(ac); } catch (Exception ignored) {}',
+              '                try {',
+              '                    Class<?> cc = Class.forName("com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.CommentsController");',
+              '                    Object ctrl = null;',
+              '                    for (java.lang.reflect.Constructor<?> c : cc.getDeclaredConstructors()) { if (c.getParameterCount() == 2) { c.setAccessible(true); ctrl = c.newInstance(getContext(), mEdzMetadata); break; } }',
+              '                    if (ctrl != null) { java.lang.reflect.Method om = cc.getDeclaredMethod("openCommentsDialog"); om.setAccessible(true); om.invoke(ctrl); }',
+              '                } catch (Exception ignored) {}',
+              '            }, !edzCanli));',
+              '            settingsPresenter.appendRadioCategory("Bölüm", bolumOptions);',
+              ]
+              code="\n".join(lines)+"\n"
+              target='            settingsPresenter.appendRadioCategory("Panel genişliği", widthOptions);'
+              assert target in s, "panel genisligi yok"
+              s=s.replace(target, code+target,1)
+              open(p,"w",encoding="utf-8").write(s)
+              print("bolum eklendi",p)
+          PYEOF
+      - name: Yorumlar modu kalici
+        run: |
+          python3 - <<'PYEOF'
+          import glob,re
+          for p in glob.glob("**/ChatController.java",recursive=True):
+              s=open(p,encoding="utf-8",errors="ignore").read()
+              if "edz_mod_kalici" in s: continue
+              guard = ('try { if (!getContext().getSharedPreferences("chat_replay", android.content.Context.MODE_PRIVATE).getBoolean("bolum_canli", true)) { '
+                       'try { java.lang.reflect.Field vf = getClass().getDeclaredField("mChatView"); vf.setAccessible(true); Object vw = vf.get(this); if (vw instanceof android.view.View) ((android.view.View) vw).setVisibility(android.view.View.GONE); } catch (Exception ignored2) {} '
+                       'return; } } catch (Exception ignored) {} // edz_mod_kalici\n            ')
+              s2,c=re.subn(r'(mChatAction = mChatService\.openLiveChatObserve)', guard+r'\1', s, count=1)
+              print(p,c)
+              assert c
+              open(p,"w",encoding="utf-8").write(s2)
+          PYEOF
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleStstableDebug 2>&1 | tee build.log
+      - name: Show errors
+        if: failure()
+        run: |
+          grep -n -B3 -A3 -E "^e: |error:|FAILED|FAILURE|AssertionError|Unresolved|Manifest merger|Attribute |Suggestion" build.log | head -n 80
+          tail -n 20 build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Edzapp-stable
+          path: smarttubetv/build/outputs/apk/ststable/debug/*.apk
+          if-no-files-found: error
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp smarttubetv/build/outputs/apk/ststable/debug/*.apk Edzapp.apk
+          gh release create "v1.0.${{ github.run_number }}" Edzapp.apk --title "Edzapp v1.0.${{ github.run_number }}" --notes "Edzapp guncelleme" || gh release upload "v1.0.${{ github.run_number }}" Edzapp.apk --clobber
