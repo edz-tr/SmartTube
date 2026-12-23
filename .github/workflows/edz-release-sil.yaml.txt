@@ -1,0 +1,19 @@
+name: Release Sil
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sil:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tum release leri sil
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' | while read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "Siliniyor: $tag"
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+          done
+          echo "Bitti"
